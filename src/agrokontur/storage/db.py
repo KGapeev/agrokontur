@@ -1,0 +1,241 @@
+"""SQLite, журнал WAL. Черновик и опубликованная версия — одна схема."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from agrokontur.config import db_path
+from agrokontur.domain.models import MoneyCell, Org
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS version (
+    id INTEGER PRIMARY KEY,
+    published_at TEXT,
+    state TEXT NOT NULL,
+    is_current INTEGER NOT NULL DEFAULT 0,
+    money_unit_factor INTEGER NOT NULL,
+    source_note TEXT,
+    show_revenue INTEGER NOT NULL DEFAULT 0,
+    show_profit INTEGER NOT NULL DEFAULT 0,
+    show_headcount INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS org (
+    version_id INTEGER NOT NULL,
+    row_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    short_name TEXT,
+    inn TEXT,
+    ogrn TEXT,
+    address TEXT NOT NULL,
+    subject_code TEXT,
+    subject_name TEXT,
+    settlement TEXT,
+    settlement_code TEXT,
+    status TEXT NOT NULL,
+    kind TEXT,
+    is_branch INTEGER NOT NULL DEFAULT 0,
+    parent_row_id TEXT,
+    founder TEXT,
+    ownership TEXT,
+    org_status TEXT,
+    website TEXT,
+    phone TEXT,
+    segment TEXT,
+    okved TEXT,
+    accepted_without_inn INTEGER NOT NULL DEFAULT 0,
+    revenue_sign_confirmed INTEGER NOT NULL DEFAULT 0,
+    lat REAL,
+    lon REAL,
+    precision TEXT,
+    coord_source TEXT,
+    exclude_reason TEXT,
+    PRIMARY KEY (version_id, row_id)
+);
+CREATE TABLE IF NOT EXISTS org_issue (
+    version_id INTEGER NOT NULL,
+    row_id TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    PRIMARY KEY (version_id, row_id, issue)
+);
+CREATE TABLE IF NOT EXISTS financial (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL,
+    inn TEXT NOT NULL,
+    indicator TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    amount_rub REAL NOT NULL,
+    conflict INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS coordinate (
+    version_id INTEGER NOT NULL,
+    row_id TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    precision TEXT NOT NULL,
+    source TEXT NOT NULL,
+    recorded_at TEXT,
+    login TEXT,
+    PRIMARY KEY (version_id, row_id)
+);
+CREATE TABLE IF NOT EXISTS queue_decision (
+    version_id INTEGER NOT NULL,
+    row_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT,
+    login TEXT,
+    decided_at TEXT,
+    PRIMARY KEY (version_id, row_id)
+);
+CREATE TABLE IF NOT EXISTS app_user (
+    login TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL,
+    disabled_at TEXT
+);
+CREATE TABLE IF NOT EXISTS journal (
+    id INTEGER PRIMARY KEY,
+    at_utc TEXT NOT NULL,
+    login TEXT,
+    event_type TEXT NOT NULL,
+    version_id INTEGER,
+    row_id TEXT,
+    result TEXT
+);
+CREATE TABLE IF NOT EXISTS setting (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    target = path or db_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+
+def _org_from_row(row: sqlite3.Row) -> Org:
+    return Org(
+        row_id=row["row_id"],
+        type=row["type"],
+        name=row["name"],
+        address=row["address"],
+        status=row["status"],
+        subject_code=row["subject_code"] or "",
+        subject_name=row["subject_name"] or "",
+        inn=row["inn"],
+        short_name=row["short_name"] or "",
+        settlement=row["settlement"] or "",
+        settlement_code=row["settlement_code"] or "",
+        kind=row["kind"] or "",
+        is_branch=bool(row["is_branch"]),
+        parent_row_id=row["parent_row_id"] or "",
+        founder=row["founder"] or "",
+        ownership=row["ownership"] or "",
+        org_status=row["org_status"] or "",
+        website=row["website"] or "",
+        phone=row["phone"] or "",
+        segment=row["segment"] or "",
+        okved=row["okved"] or "",
+        ogrn=row["ogrn"] or "",
+        accepted_without_inn=bool(row["accepted_without_inn"]),
+        revenue_sign_confirmed=bool(row["revenue_sign_confirmed"]),
+        lat=row["lat"],
+        lon=row["lon"],
+        precision=row["precision"] or "",
+        coord_source=row["coord_source"] or "",
+        exclude_reason=row["exclude_reason"] or "",
+    )
+
+
+def load_orgs(conn: sqlite3.Connection, version_id: int) -> tuple[list[Org], list[MoneyCell]]:
+    orgs = [
+        _org_from_row(row)
+        for row in conn.execute("SELECT * FROM org WHERE version_id=? ORDER BY row_id", (version_id,))
+    ]
+    cells = [
+        MoneyCell(row["inn"], row["indicator"], row["year"], row["amount_rub"])
+        for row in conn.execute("SELECT inn, indicator, year, amount_rub FROM financial WHERE version_id=?", (version_id,))
+    ]
+    return orgs, cells
+
+
+def save_rows(conn: sqlite3.Connection, version_id: int, orgs: list[Org], financials: list[MoneyCell]) -> None:
+    conn.execute("DELETE FROM org WHERE version_id=?", (version_id,))
+    conn.execute("DELETE FROM financial WHERE version_id=?", (version_id,))
+    conn.execute("DELETE FROM coordinate WHERE version_id=?", (version_id,))
+    conn.executemany(
+        """
+        INSERT INTO org (
+            version_id, row_id, type, name, short_name, inn, ogrn, address, subject_code, subject_name,
+            settlement, settlement_code, status, kind, is_branch, parent_row_id, founder, ownership,
+            org_status, website, phone, segment, okved, accepted_without_inn, revenue_sign_confirmed,
+            lat, lon, precision, coord_source, exclude_reason
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        [
+            (
+                version_id,
+                org.row_id,
+                org.type,
+                org.name,
+                org.short_name,
+                org.inn,
+                org.ogrn,
+                org.address,
+                org.subject_code,
+                org.subject_name,
+                org.settlement,
+                org.settlement_code,
+                org.status,
+                org.kind,
+                int(org.is_branch),
+                org.parent_row_id,
+                org.founder,
+                org.ownership,
+                org.org_status,
+                org.website,
+                org.phone,
+                org.segment,
+                org.okved,
+                int(org.accepted_without_inn),
+                int(org.revenue_sign_confirmed),
+                org.lat,
+                org.lon,
+                org.precision,
+                org.coord_source,
+                org.exclude_reason,
+            )
+            for org in orgs
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO financial (version_id, inn, indicator, year, amount_rub, conflict) VALUES (?,?,?,?,?,0)",
+        [(version_id, cell.inn, cell.indicator, cell.year, cell.amount) for cell in financials],
+    )
+    conn.executemany(
+        """
+        INSERT INTO coordinate (version_id, row_id, lat, lon, precision, source, login)
+        VALUES (?,?,?,?,?,?,?)
+        """,
+        [
+            (version_id, org.row_id, org.lat, org.lon, org.precision, org.coord_source, "")
+            for org in orgs
+            if org.lat is not None and org.lon is not None
+        ],
+    )
+
+
+def current_version(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM version WHERE is_current=1").fetchone()

@@ -1,0 +1,194 @@
+"""ФН-14. Лист «Итоги» равен агрегату. Столбец площадок суммировать нельзя."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from io import BytesIO
+from zoneinfo import ZoneInfo
+
+from openpyxl import Workbook
+
+from agrokontur.domain.metrics import Header, build_header, top_companies
+from agrokontur.domain.models import MoneyCell, Org
+from agrokontur.domain.money import PART_REPEAT
+from agrokontur.domain.populations import Populations
+from agrokontur.domain.status import label
+
+NOTE = "Не суммируйте столбец выручки по строкам: площадки одного ИНН повторяют одно значение"
+MOSCOW = ZoneInfo("Europe/Moscow")
+
+
+def moscow_stamp(moment: datetime | None = None) -> str:
+    current = moment or datetime.now(MOSCOW)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=MOSCOW)
+    return current.astimezone(MOSCOW).strftime("%Y%m%d")
+
+
+def _header_row(sheet, titles: list[str]) -> None:
+    sheet.append(titles)
+
+
+def build_workbook(
+    pops: Populations,
+    financials: list[MoneyCell],
+    year: int | None,
+    *,
+    version_id: int,
+    territory: str,
+    login: str,
+    show_revenue: bool = True,
+    show_profit: bool = True,
+    show_headcount: bool = False,
+    formed_at: datetime | None = None,
+) -> bytes:
+    header = build_header(
+        pops.registry,
+        pops.on_map,
+        pops.signal_rows,
+        financials,
+        year,
+        show_revenue=show_revenue,
+        show_profit=show_profit,
+        show_headcount=show_headcount,
+    )
+    book = Workbook()
+    _education_sheet(book.active, "СУЗы", [org for org in pops.registry if org.type == "suz"])
+    _education_sheet(book.create_sheet("Вузы"), "Вузы", [org for org in pops.registry if org.type == "vuz"])
+    _company_sheet(book.create_sheet("Компании"), pops.registry, header)
+    _territory_sheet(book.create_sheet("Территории"), pops, header)
+    _quality_sheet(book.create_sheet("Качество адресов"), pops.quality)
+    _totals_sheet(book.create_sheet("Итоги"), header, version_id, territory, login, formed_at)
+    _brief_sheet(book.create_sheet("Справка"), pops, financials, year, header, version_id, territory, login)
+    buffer = BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+def _education_sheet(sheet, title: str, rows: list[Org]) -> None:
+    sheet.title = title
+    _header_row(sheet, ["Наименование", "Субъект", "Населённый пункт", "Адрес", "Статус метки", "Головная или филиал"])
+    for org in rows:
+        sheet.append(
+            [
+                org.name,
+                org.subject_name,
+                org.settlement,
+                org.address,
+                label(org.status),
+                "филиал" if org.is_branch else "головная",
+            ]
+        )
+
+
+def _company_sheet(sheet, registry: list[Org], header: Header) -> None:
+    sheet.title = "Компании"
+    titles = [
+        "Наименование",
+        "ИНН",
+        "Сегмент",
+        "Субъект",
+        "Населённый пункт",
+        "Адрес",
+        "Статус метки",
+        "Выручка, руб.",
+        "Участие выручки",
+        "Чистая прибыль, руб.",
+        "Участие прибыли",
+        "Численность",
+    ]
+    _header_row(sheet, titles)
+    sheet.append([NOTE])
+    for org in registry:
+        if org.type != "company":
+            continue
+        revenue_key = header.revenue.row_key.get(org.row_id)
+        profit_key = header.profit.row_key.get(org.row_id)
+        revenue_value = header.revenue.values.get(revenue_key) if revenue_key else None
+        profit_value = header.profit.values.get(profit_key) if profit_key else None
+        if header.revenue.buckets.get(revenue_key) not in {"N", "Q", "U"}:
+            revenue_value = None
+        if header.profit.buckets.get(profit_key) not in {"N", "U"}:
+            profit_value = None
+        headcount_key = header.headcount.row_key.get(org.row_id)
+        headcount_value = header.headcount.values.get(headcount_key) if headcount_key else None
+        sheet.append(
+            [
+                org.name,
+                org.inn or "",
+                org.segment,
+                org.subject_name,
+                org.settlement,
+                org.address,
+                label(org.status),
+                float(revenue_value) if revenue_value is not None else None,
+                header.revenue.participation.get(org.row_id, ""),
+                float(profit_value) if profit_value is not None else None,
+                header.profit.participation.get(org.row_id, ""),
+                float(headcount_value) if headcount_value is not None else None,
+            ]
+        )
+
+
+def _territory_sheet(sheet, pops: Populations, header: Header) -> None:
+    sheet.title = "Территории"
+    _header_row(sheet, ["Субъект", "СУЗы в реестре", "СУЗы на карте", "Вузы в реестре", "Вузы на карте", "Компании в реестре", "Компании на карте", "Сумма выручки, руб.", "Сигнал"])
+    grouped: dict[str, list[Org]] = {}
+    for org in pops.territorial:
+        grouped.setdefault(org.subject_code, []).append(org)
+    signal_codes = {item.subject_code for item in header.signal_list}
+    for code, rows in sorted(grouped.items(), key=lambda item: item[1][0].subject_name):
+        sheet.append(
+            [
+                rows[0].subject_name,
+                sum(1 for org in rows if org.type == "suz"),
+                sum(1 for org in rows if org.type == "suz" and org.status == "on_map"),
+                sum(1 for org in rows if org.type == "vuz"),
+                sum(1 for org in rows if org.type == "vuz" and org.status == "on_map"),
+                sum(1 for org in rows if org.type == "company"),
+                sum(1 for org in rows if org.type == "company" and org.status == "on_map"),
+                float(header.revenue.total) if header.revenue.total is not None else None,
+                "да" if code in signal_codes else "нет",
+            ]
+        )
+
+
+def _quality_sheet(sheet, rows: list[Org]) -> None:
+    sheet.title = "Качество адресов"
+    _header_row(sheet, ["Тип", "Наименование", "Адрес", "Статус", "Причина"])
+    for org in rows:
+        sheet.append([org.type, org.name, org.address, label(org.status), org.exclude_reason])
+
+
+def _totals_sheet(sheet, header: Header, version_id: int, territory: str, login: str, formed_at: datetime | None) -> None:
+    sheet.title = "Итоги"
+    moment = formed_at or datetime.now(MOSCOW)
+    sheet.append(["Версия", version_id])
+    sheet.append(["Территория", territory])
+    sheet.append(["Дата формирования", moment.astimezone(MOSCOW).strftime("%d.%m.%Y")])
+    sheet.append(["Учётная запись", login])
+    sheet.append(["Сумма выручки, руб.", float(header.revenue.total) if header.revenue.total is not None else None])
+    sheet.append(["Медиана выручки, руб.", float(header.revenue.median) if header.revenue.median is not None else None])
+    sheet.append(["N", header.revenue.n])
+    sheet.append(["B", header.revenue.b])
+    sheet.append(["K", header.revenue.k])
+    sheet.append(["Подпись", header.revenue.caption])
+    sheet.append(["Показ суммы", header.revenue.total_text])
+    sheet.append(["Показ медианы", header.revenue.median_text])
+    sheet.append(["Площадок на одну образовательную организацию", header.ratio_text])
+    sheet.append(["Доля на карте", header.share_text])
+
+
+def _brief_sheet(sheet, pops, financials, year, header: Header, version_id: int, territory: str, login: str) -> None:
+    sheet.title = "Справка"
+    sheet.append([f"Территория: {territory}"])
+    sheet.append([f"Версия: {version_id}"])
+    sheet.append([f"Справку сформировал: {login}"])
+    sheet.append([header.revenue.caption])
+    sheet.append(["Соседство в одном контуре не означает договора."])
+    for signal in header.signal_list:
+        sheet.append([signal.text])
+    for org, how in top_companies(pops.registry, financials, year):
+        sheet.append([org.name, how])
+    if any(value == PART_REPEAT for value in header.revenue.participation.values()):
+        sheet.append([NOTE])

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="maplibre-gl.css">
+  <style>
+    html, body { margin: 0; height: 100%; background: #F7F6F2; font-family: sans-serif; }
+    #map { position: absolute; inset: 0; }
+    #basemap, #legend {
+      position: absolute; z-index: 2; background: #fff; color: #4D5759;
+      border: 1px solid #E4E4E4; border-radius: 12px; padding: 8px 12px;
+    }
+    #basemap { top: 12px; left: 12px; display: none; font-weight: 700; }
+    #legend { left: 12px; bottom: 28px; display: flex; gap: 12px; align-items: center; font-size: 13px; }
+    .swatch { width: 14px; height: 14px; border: 2px solid #4D5759; display: inline-block; margin-right: 4px; vertical-align: -2px; }
+    .suz { background: #FCBC48; border-radius: 50%; }
+    .vuz { background: #9CD83C; transform: rotate(45deg); width: 11px; height: 11px; }
+    .company { background: #5858F8; }
+    .copy { opacity: 0.8; }
+    .maplibregl-ctrl-attrib { font-size: 11px !important; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="basemap">Подложка недоступна</div>
+  <div id="legend">
+    <span><i class="swatch suz"></i>СУЗ</span>
+    <span><i class="swatch vuz"></i>вуз</span>
+    <span><i class="swatch company"></i>компания</span>
+    <span class="copy">© OpenStreetMap</span>
+  </div>
+  <script src="maplibre-gl.js?v=2"></script>
+  <script>
+    const state = { map: null, fit: null, basemap: null, ready: false, spec: null };
+    const empty = { type: "FeatureCollection", features: [] };
+    const blankStyle = {
+      version: 8,
+      sources: {},
+      layers: [{ id: "bg", type: "background", paint: { "background-color": "#F7F6F2" } }],
+      glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf"
+    };
+
+    function send(type, data) {
+      const message = { isStreamlitMessage: true, type: type };
+      Object.assign(message, data || {});
+      window.parent.postMessage(message, "*");
+    }
+
+    function marker(rowId) {
+      send("streamlit:setComponentValue", {
+        value: { event: "marker", row_id: rowId, nonce: Date.now() },
+        dataType: "json"
+      });
+    }
+
+    function showBasemapDown() {
+      document.getElementById("basemap").style.display = "block";
+    }
+
+    function addImages(spec) {
+      const jobs = Object.keys(spec.icons || {}).map((name) => new Promise((resolve) => {
+        const image = new Image();
+        image.onload = () => {
+          if (state.map.hasImage(name)) state.map.removeImage(name);
+          state.map.addImage(name, image);
+          resolve();
+        };
+        image.onerror = resolve;
+        image.src = spec.icons[name];
+      }));
+      return Promise.all(jobs);
+    }
+
+    function ensureLayers() {
+      const map = state.map;
+      if (map.getSource("mask")) return;
+      map.addSource("mask", { type: "geojson", data: empty });
+      map.addSource("outline", { type: "geojson", data: empty });
+      map.addLayer({
+        id: "mask",
+        type: "fill",
+        source: "mask",
+        paint: { "fill-color": "#F4F1EA", "fill-opacity": 0.92 }
+      });
+      map.addLayer({
+        id: "outline",
+        type: "line",
+        source: "outline",
+        paint: { "line-color": "#4D5759", "line-width": 2 }
+      });
+      const colors = { suz: "#FCBC48", vuz: "#9CD83C", company: "#5858F8" };
+      ["suz", "vuz", "company"].forEach((kind) => {
+        map.addSource(kind, {
+          type: "geojson",
+          data: empty,
+          cluster: true,
+          clusterMaxZoom: 10,
+          clusterRadius: 48
+        });
+        map.addLayer({
+          id: "clusters-" + kind,
+          type: "circle",
+          source: kind,
+          filter: ["has", "point_count"],
+          paint: {
+            "circle-color": colors[kind],
+            "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 26],
+            "circle-stroke-color": "#4D5759",
+            "circle-stroke-width": 2
+          }
+        });
+        map.addLayer({
+          id: "count-" + kind,
+          type: "symbol",
+          source: kind,
+          filter: ["has", "point_count"],
+          layout: {
+            "text-field": ["get", "point_count_abbreviated"],
+            "text-font": ["Noto Sans Regular"],
+            "text-size": 13
+          },
+          paint: { "text-color": kind === "company" ? "#ffffff" : "#4D5759" }
+        });
+        map.addLayer({
+          id: "points-" + kind,
+          type: "symbol",
+          source: kind,
+          filter: ["!", ["has", "point_count"]],
+          layout: {
+            "icon-image": kind,
+            "icon-size": ["interpolate", ["linear"], ["zoom"], 11, 0.45, 14, 0.7],
+            "icon-allow-overlap": true
+          }
+        });
+        map.on("click", "clusters-" + kind, (event) => {
+          const feature = event.features && event.features[0];
+          if (!feature) return;
+          const source = map.getSource(kind);
+          source.getClusterExpansionZoom(feature.properties.cluster_id, (error, zoom) => {
+            if (error) return;
+            map.easeTo({ center: feature.geometry.coordinates, zoom: zoom });
+          });
+        });
+        map.on("click", "points-" + kind, (event) => {
+          const feature = event.features && event.features[0];
+          if (!feature) return;
+          marker(feature.properties.row_id);
+        });
+        map.on("mouseenter", "clusters-" + kind, () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseenter", "points-" + kind, () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseleave", "clusters-" + kind, () => { map.getCanvas().style.cursor = ""; });
+        map.on("mouseleave", "points-" + kind, () => { map.getCanvas().style.cursor = ""; });
+      });
+    }
+
+    function camera(spec) {
+      if (spec.bounds && spec.bounds.length === 2) {
+        const west = spec.bounds[0][0];
+        const south = spec.bounds[0][1];
+        const east = spec.bounds[1][0];
+        const north = spec.bounds[1][1];
+        return { center: [(west + east) / 2, (south + north) / 2], zoom: 6 };
+      }
+      return { center: (spec && spec.center) || [90, 62], zoom: (spec && spec.zoom) || 2.5 };
+    }
+
+    function doFit(spec) {
+      if (!state.map || !spec) return;
+      if (spec.bounds && spec.bounds.length === 2) {
+        state.map.fitBounds(spec.bounds, { padding: 48, maxZoom: 12, duration: 0 });
+      } else {
+        const view = camera(spec);
+        state.map.jumpTo(view);
+      }
+    }
+
+    function apply(spec) {
+      if (!state.map || !state.ready) return;
+      ensureLayers();
+      ["suz", "vuz", "company"].forEach((kind) => {
+        const source = state.map.getSource(kind);
+        if (source) source.setData((spec.points && spec.points[kind]) || empty);
+      });
+      const mask = state.map.getSource("mask");
+      const outline = state.map.getSource("outline");
+      if (mask) mask.setData(spec.mask || empty);
+      if (outline) outline.setData(spec.outline || empty);
+      if (spec.fit_token !== state.fit) {
+        state.fit = spec.fit_token;
+        doFit(spec);
+      }
+    }
+
+    function styleOf(spec) {
+      if (spec.basemap === "pmtiles" && spec.tile_url) {
+        return {
+          version: 8,
+          sources: { base: { type: "raster", tiles: [spec.tile_url], tileSize: 256 } },
+          layers: [{ id: "base", type: "raster", source: "base" }]
+        };
+      }
+      if (spec.basemap === "blank") return blankStyle;
+      return spec.style_url;
+    }
+
+    function create(spec) {
+      if (state.map) {
+        state.map.remove();
+        state.map = null;
+        state.ready = false;
+        state.fit = null;
+      }
+      state.basemap = spec.basemap;
+      state.fellBack = false;
+      state.fit = null;
+      const view = camera(spec);
+      const map = new maplibregl.Map({
+        container: "map",
+        style: styleOf(spec),
+        center: view.center,
+        zoom: view.zoom,
+        attributionControl: true
+      });
+      state.map = map;
+      map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+      let loaded = false;
+      map.on("load", () => {
+        loaded = true;
+        addImages(state.spec || spec).then(() => {
+          state.ready = true;
+          state.fit = null;
+          apply(state.spec || spec);
+        });
+      });
+      map.on("error", (event) => {
+        if (loaded || state.fellBack) return;
+        const text = String((event && event.error && (event.error.message || event.error)) || "");
+        if (/tile|glyph|font/i.test(text)) return;
+        state.fellBack = true;
+        state.fit = null;
+        showBasemapDown();
+        map.setStyle(blankStyle);
+      });
+    }
+
+    function render(spec) {
+      state.spec = spec || {};
+      const height = (spec && spec.height) || 640;
+      document.body.style.height = height + "px";
+      send("streamlit:setFrameHeight", { height: height });
+      if (!spec) return;
+      if (!state.map || state.basemap !== spec.basemap) create(spec);
+      else apply(spec);
+    }
+
+    window.addEventListener("message", (event) => {
+      const data = event.data || {};
+      if (data.type === "streamlit:render") render(data.args && data.args.spec);
+    });
+    send("streamlit:componentReady", { apiVersion: 1 });
+    send("streamlit:setFrameHeight", { height: 640 });
+  </script>
+</body>
+</html>

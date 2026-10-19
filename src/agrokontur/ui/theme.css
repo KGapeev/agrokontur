@@ -1,0 +1,63 @@
+@font-face {
+  font-family: "Manrope";
+  src: url("data:font/ttf;base64,__FONT_BASE64__") format("truetype");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
+  background: #F6F7F4;
+  color: #4D5759;
+  font-family: "Manrope", sans-serif;
+}
+
+[data-testid="stHeader"], [data-testid="stToolbar"], #MainMenu, footer { visibility: hidden; height: 0; }
+[data-testid="stSidebar"] { display: none; }
+* { box-shadow: none !important; }
+
+[data-testid="stBaseButton-primary"], .stDownloadButton button {
+  background: #B1EC52 !important;
+  color: #4D5759 !important;
+  border: none !important;
+  border-radius: 12px !important;
+  font-weight: 500 !important;
+}
+[data-testid="stBaseButton-primary"] *, .stDownloadButton button * { color: #4D5759 !important; }
+[data-testid="stBaseButton-secondary"] {
+  background: #ffffff !important;
+  color: #4D5759 !important;
+  border: 1px solid #E4E4E4 !important;
+  border-radius: 12px !important;
+}
+[data-testid="stVerticalBlockBorderWrapper"] {
+  background: #ffffff;
+  border: 1px solid #E4E4E4 !important;
+  border-radius: 16px !important;
+}
+a { color: #15408B; }
+[data-testid="stMetricValue"], h1, h2, h3, p, label, span { font-family: "Manrope", sans-serif; }
+
+.ak-grid { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 16px; }
+.ak-card {
+  background: #ffffff;
+  border: 1px solid #E4E4E4;
+  border-radius: 16px;
+  padding: 14px 16px 16px;
+  min-width: 190px;
+  flex: 1 1 190px;
+}
+.ak-bar { height: 4px; border-radius: 4px; margin-bottom: 10px; }
+.ak-green { background: #9CD83C; }
+.ak-blue { background: #5858F8; }
+.ak-cyan { background: #5FC9E5; width: 36px; }
+.ak-kicker { font-size: 13px; font-weight: 500; }
+.ak-value { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+.ak-sub { font-size: 14px; margin-top: 6px; line-height: 1.4; }
+.ak-brand { display: flex; gap: 12px; align-items: center; }
+.ak-brand img { width: 56px; height: 56px; object-fit: contain; background: transparent; }
+.ak-sk { font-weight: 700; font-size: 22px; line-height: 1.1; }
+.ak-name { font-weight: 400; font-size: 22px; line-height: 1.1; }
+.ak-meta { font-size: 14px; margin-top: 4px; }
+.ak-warn { font-size: 14px; margin: 4px 0 8px; }
+.ak-signal { margin-bottom: 8px; }

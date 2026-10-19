@@ -1,0 +1,918 @@
+"""Экраны ролей. Аналитик публикует файл не может: загрузка только у распорядителя."""
+
+from __future__ import annotations
+
+import base64
+import html
+import sqlite3
+from functools import lru_cache
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from agrokontur.auth.service import ROLES, authenticate, create_user, disable_user, list_users
+from agrokontur.config import basemap_mode, data_dir, tile_port
+from agrokontur.domain.metrics import top_companies
+from agrokontur.domain.money import format_millions
+from agrokontur.domain.populations import populations
+from agrokontur.domain.status import label
+from agrokontur.domain.territory import coordinate_ok
+from agrokontur.export.book import build_workbook, moscow_stamp
+from agrokontur.geo.contours import UNAPPROVED, catalog
+from agrokontur.ingest.place import attach_contours, refresh_status
+from agrokontur.ingest.publish import (
+    PublishError,
+    create_draft,
+    delete_draft,
+    publish,
+    publish_known_points,
+    rollback,
+    set_decision,
+)
+from agrokontur.ingest.reader import LoadOptions, read_table
+from agrokontur.journal.log import write_event
+from agrokontur.storage.db import current_version, load_orgs, save_rows
+from agrokontur.ui.map_component import agrokontur_map
+from agrokontur.ui.state import DEFAULTS, apply_marker
+from agrokontur.ui.view import build_slice, filters_from, money_bound, moscow_date, parse_bound, resolve_territory, unit_label
+
+ROLE_LABEL = {
+    "analyst": "аналитик",
+    "methodologist": "методолог",
+    "steward": "распорядитель",
+    "product_owner": "владелец продукта",
+    "access_admin": "администратор доступа",
+}
+TYPE_LABEL = {"suz": "СУЗ", "vuz": "вуз", "company": "компания"}
+VERSION_ROLES = {"methodologist", "steward", "product_owner"}
+FIELDS = (
+    ("name", "Наименование", True),
+    ("address", "Адрес", True),
+    ("subject", "Субъект", True),
+    ("type", "Тип", False),
+    ("inn", "ИНН", False),
+    ("settlement", "Населённый пункт", False),
+    ("lat", "Широта", False),
+    ("lon", "Долгота", False),
+    ("revenue", "Выручка", False),
+    ("profit", "Чистая прибыль", False),
+    ("headcount", "Численность", False),
+    ("year", "Год", False),
+    ("short_name", "Краткое наименование", False),
+    ("kind", "Вид", False),
+    ("founder", "Учредитель", False),
+    ("ownership", "Форма собственности", False),
+    ("org_status", "Статус организации", False),
+    ("website", "Сайт", False),
+    ("phone", "Телефон", False),
+    ("segment", "Сегмент", False),
+    ("okved", "ОКВЭД", False),
+    ("ogrn", "ОГРН", False),
+)
+
+
+@lru_cache(maxsize=1)
+def _icons() -> dict[str, str]:
+    root = Path(__file__).resolve().parent / "assets" / "markers"
+    icons = {}
+    for name in ("suz", "vuz", "company"):
+        raw = (root / f"{name}.png").read_bytes()
+        icons[name] = "data:image/png;base64," + base64.b64encode(raw).decode()
+    return icons
+
+
+@lru_cache(maxsize=1)
+def _logo() -> str:
+    raw = (Path(__file__).resolve().parent / "assets" / "logo-sk.png").read_bytes()
+    return "data:image/png;base64," + base64.b64encode(raw).decode()
+
+
+def _ensure_defaults() -> None:
+    if "layer_epoch" not in st.session_state:
+        st.session_state.layer_epoch = 0
+    for key, value in DEFAULTS.items():
+        if key not in st.session_state:
+            st.session_state[key] = list(value) if isinstance(value, list) else value
+
+
+def _consume_reset() -> None:
+    if not st.session_state.pop("_reset", False):
+        return
+    for key, value in DEFAULTS.items():
+        st.session_state[key] = list(value) if isinstance(value, list) else value
+    # Новый ключ виджета, чтобы браузер не вернул прежнее «выключено».
+    st.session_state.layer_epoch += 1
+    st.session_state.selected = ""
+
+
+def _layer_key(name: str) -> str:
+    return f"{name}-{st.session_state.layer_epoch}"
+
+
+def _checkbox(label: str, name: str, default: bool) -> None:
+    key = _layer_key(name)
+    if key not in st.session_state:
+        st.checkbox(label, value=default, key=key)
+    else:
+        st.checkbox(label, key=key)
+
+
+def _status_text(status: str) -> str:
+    if status == "on_map":
+        return "На карте"
+    return f"метки нет: {label(status)}"
+
+
+def _clamp(key: str, options: list[str]) -> None:
+    current = st.session_state.get(key) or []
+    st.session_state[key] = [item for item in current if item in options]
+
+
+def _picked(event) -> list[int]:
+    selection = getattr(event, "selection", None)
+    if selection is None and isinstance(event, dict):
+        selection = event.get("selection")
+    if selection is None:
+        return []
+    rows = getattr(selection, "rows", None)
+    if rows is None and isinstance(selection, dict):
+        rows = selection.get("rows")
+    return list(rows or [])
+
+
+def _card(title: str, value: str, sub: str, bar: str) -> str:
+    return (
+        f'<div class="ak-card"><div class="ak-bar ak-{bar}"></div>'
+        f'<div class="ak-kicker">{html.escape(title)}</div>'
+        f'<div class="ak-value">{value}</div>'
+        f'<div class="ak-sub">{sub}</div></div>'
+    )
+
+
+def _money_card(title: str, result, message: str, sites: int, *, millions: bool = True) -> str:
+    years = ", ".join(f"{year}: {count}" for year, count in result.years.items())
+    if message == "нет компаний в расчёте":
+        return _card(title, message, "показатель не заменяется нулём", "blue")
+    if message:
+        return _card(title, html.escape(message), "сумма не заменяется нулём", "blue")
+    if millions:
+        value = result.total_text
+        unit = f"млн руб. · медиана {html.escape(result.median_text)}"
+    else:
+        value = "не определено" if result.total is None else f"{int(result.total)}"
+        median = "не определено" if result.median is None else f"{int(result.median)}"
+        unit = f"человек · медиана {html.escape(median)}"
+    sub = f"{unit}<br>{html.escape(result.caption)}"
+    if years:
+        sub += f"<br>{html.escape(years)}"
+    sub += f"<br>площадок в реестре: {sites}"
+    return _card(title, html.escape(value), sub, "blue")
+
+
+def render(conn: sqlite3.Connection) -> None:
+    _ensure_defaults()
+    _consume_reset()
+    if "version_id" not in st.session_state:
+        current = current_version(conn)
+        st.session_state.version_id = int(current["id"]) if current else None
+    user = st.session_state.get("user")
+    if user is None:
+        _login(conn)
+        return
+    if user.role not in ROLES:
+        st.error("Недостаточно прав")
+        return
+    if user.role == "access_admin":
+        _admin(conn, user)
+        return
+    _shell(conn, user)
+
+
+def _login(conn: sqlite3.Connection) -> None:
+    st.markdown(
+        f'<div class="ak-brand"><img src="{_logo()}" alt="Сколково">'
+        '<div><div class="ak-sk">Сколково</div><div class="ak-name">АгроКонтур</div></div></div>',
+        unsafe_allow_html=True,
+    )
+    st.caption("Вход в закрытый контур. Содержимое реестра до входа не показывается.")
+    login = st.text_input("Учётная запись", key="login_name")
+    password = st.text_input("Пароль", type="password", key="login_password")
+    if st.button("Войти", type="primary", key="enter"):
+        user = authenticate(conn, login, password)
+        if user is None or user.role not in ROLES:
+            st.session_state.auth_error = True
+        else:
+            st.session_state.user = user
+            st.session_state.auth_error = False
+            st.rerun()
+    if st.session_state.get("auth_error"):
+        st.error("Недостаточно прав")
+    if conn.execute("SELECT COUNT(*) AS n FROM app_user").fetchone()["n"] == 0:
+        st.caption("Учётных записей ещё нет. Их создают переменные AGRO_BOOTSTRAP_LOGIN и AGRO_BOOTSTRAP_PASSWORD.")
+
+
+def _admin(conn: sqlite3.Connection, user) -> None:
+    _topbar(None, user, show_reset=False)
+    st.subheader("Учётные записи")
+    st.caption("Администратор доступа карту и реестр не открывает.")
+    rows = list_users(conn)
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Учётная запись": row["login"],
+                    "Роль": ROLE_LABEL.get(row["role"], row["role"]),
+                    "Отключена": "да" if row["disabled_at"] else "нет",
+                }
+                for row in rows
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    with st.form("new-user"):
+        login = st.text_input("Новая учётная запись")
+        password = st.text_input("Пароль", type="password")
+        role = st.selectbox("Роль", list(ROLES), format_func=lambda item: ROLE_LABEL.get(item, item))
+        if st.form_submit_button("Создать", type="primary"):
+            if not login.strip() or not password:
+                st.error("Нужны учётная запись и пароль")
+            else:
+                try:
+                    create_user(conn, login, password, role)
+                    conn.commit()
+                    st.rerun()
+                except sqlite3.IntegrityError:
+                    st.error("Такая учётная запись уже есть")
+                except ValueError as exc:
+                    st.error(str(exc))
+    active = [row["login"] for row in rows if not row["disabled_at"] and row["login"] != user.login]
+    if active:
+        target = st.selectbox("Отключить", active)
+        if st.button("Отключить"):
+            disable_user(conn, target)
+            conn.commit()
+            st.rerun()
+
+
+def _topbar(meta, user, show_reset: bool) -> None:
+    brand, actions = st.columns([2, 3])
+    with brand:
+        st.markdown(
+            f'<div class="ak-brand"><img src="{_logo()}" alt="Сколково">'
+            '<div><div class="ak-sk">Сколково</div><div class="ak-name">АгроКонтур</div></div></div>',
+            unsafe_allow_html=True,
+        )
+    with actions:
+        if meta is not None:
+            opened = moscow_date(meta["published_at"]) or "черновик"
+            st.markdown(
+                f'<div class="ak-meta">версия {meta["id"]} · {opened} · {unit_label(meta["money_unit_factor"])}'
+                f' · {html.escape(user.login)}, {ROLE_LABEL.get(user.role, user.role)}</div>',
+                unsafe_allow_html=True,
+            )
+        buttons = st.columns(4)
+        with buttons[0]:
+            if meta is not None and st.button("Паспорт", key="passport"):
+                _passport(meta, user)
+        with buttons[1]:
+            if show_reset and st.button("Сброс", key="reset"):
+                st.session_state._reset = True
+                st.rerun()
+        with buttons[2]:
+            if st.button("Выйти", key="logout"):
+                st.session_state.user = None
+                st.rerun()
+
+
+@st.dialog("Паспорт версии")
+def _passport(meta, user) -> None:
+    st.write(f"Версия {meta['id']}, состояние: {meta['state']}")
+    st.write(f"Дата публикации: {moscow_date(meta['published_at']) or 'ещё не опубликована'}")
+    st.write(f"Единица файла: {unit_label(meta['money_unit_factor'])}")
+    st.write(meta["source_note"] or "")
+    st.write(f"Открыл: {user.login}, роль: {ROLE_LABEL.get(user.role, user.role)}")
+    flags = []
+    if meta["show_revenue"]:
+        flags.append("выручка")
+    if meta["show_profit"]:
+        flags.append("прибыль")
+    if meta["show_headcount"]:
+        flags.append("численность")
+    st.write("Показатели: " + (", ".join(flags) if flags else "скрыты, ноль вместо них не ставится"))
+    st.write(UNAPPROVED)
+    st.write("Соседство в одном контуре не означает договора.")
+
+
+def _shell(conn: sqlite3.Connection, user) -> None:
+    meta = None
+    if st.session_state.version_id:
+        meta = conn.execute("SELECT * FROM version WHERE id=?", (st.session_state.version_id,)).fetchone()
+    _topbar(meta, user, show_reset=True)
+    _version_banner(conn)
+    page = "Карта"
+    if user.role in VERSION_ROLES:
+        page = st.radio("Раздел", ["Карта", "Версия"], horizontal=True, key="section")
+    if page == "Версия":
+        _version_page(conn, user)
+        return
+    if meta is None:
+        st.subheader("Версия не опубликована")
+        st.write("На карте нет точек: рабочая версия ещё не опубликована.")
+        return
+    _map_page(conn, user, meta)
+
+
+def _version_banner(conn: sqlite3.Connection) -> None:
+    current = current_version(conn)
+    opened = st.session_state.get("version_id")
+    if current is None or opened is None or int(current["id"]) == int(opened):
+        return
+    if int(current["id"]) > int(opened):
+        st.warning("опубликована более новая версия")
+    else:
+        st.warning("рабочая версия сменилась, открытая сессия не переключена")
+    if st.button("Открыть рабочую версию"):
+        st.session_state.version_id = int(current["id"])
+        st.rerun()
+
+
+def _map_page(conn: sqlite3.Connection, user, meta) -> None:
+    book = _book()
+    if book is None:
+        st.error("Справочник контуров не собран.")
+        return
+    orgs, financials = load_orgs(conn, int(meta["id"]))
+    if any(org.subject_code == "example-krai" for org in orgs):
+        st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
+    district_code, subject_code, settlement_code = _territory_widgets(book)
+    selection, geoms, fit_token, title, note = resolve_territory(book, district_code, subject_code, settlement_code)
+    st.markdown(f"**{html.escape(title)}**")
+    st.markdown(f'<div class="ak-warn">{html.escape(UNAPPROVED)}</div>', unsafe_allow_html=True)
+    if note:
+        st.caption(note)
+    base = populations(orgs, selection, financials=financials)
+    left, right = st.columns([1, 2.3], gap="medium")
+    with left:
+        st.markdown("**Слои**")
+        _checkbox("СУЗы", "type_suz", True)
+        _checkbox("Вузы", "type_vuz", True)
+        _checkbox("Компании", "type_company", True)
+        _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
+        filters, filter_error = _filter_widgets(base, financials, meta)
+        if filter_error:
+            st.error(filter_error)
+    view = build_slice(
+        orgs,
+        financials,
+        selection,
+        filters,
+        geoms=geoms,
+        fit_token=fit_token,
+        territory_name=title,
+        contour_note=note,
+        show_revenue=bool(meta["show_revenue"]),
+        show_profit=bool(meta["show_profit"]),
+        show_headcount=bool(meta["show_headcount"]),
+    )
+    with right:
+        _draw_map(view)
+        _org_card(view, orgs)
+    _metrics(view)
+    _signals(view)
+    _tables(view)
+    _exports(conn, user, meta, view, financials)
+
+
+def _book():
+    try:
+        return catalog()
+    except Exception:
+        return None
+
+
+def _territory_widgets(book):
+    district_names = ["Россия"] + [name for _code, name in sorted(book.districts.items(), key=lambda item: item[1])]
+    code_by_name = {name: code for code, name in book.districts.items()}
+    if st.session_state.dist not in district_names:
+        st.session_state.dist = "Россия"
+    st.selectbox("Округ", district_names, key="dist")
+    district_code = code_by_name.get(st.session_state.dist)
+    subject_code = None
+    settlement_code = None
+    if not district_code:
+        return None, None, None
+    subjects = book.subjects_of(district_code)
+    subject_names = ["весь округ"] + [item.name for item in subjects]
+    if st.session_state.subject not in subject_names:
+        st.session_state.subject = "весь округ"
+    st.selectbox("Субъект", subject_names, key="subject")
+    if st.session_state.subject == "весь округ":
+        return district_code, None, None
+    subject_code = next(item.code for item in subjects if item.name == st.session_state.subject)
+    settlements = book.settlements_of(subject_code)
+    settlement_names = ["весь субъект"] + [item.name for item in settlements]
+    if st.session_state.settlement not in settlement_names:
+        st.session_state.settlement = "весь субъект"
+    if settlements:
+        st.selectbox("Населённый пункт", settlement_names, key="settlement")
+        if st.session_state.settlement != "весь субъект":
+            settlement_code = next(item.code for item in settlements if item.name == st.session_state.settlement)
+    return district_code, subject_code, settlement_code
+
+
+def _filter_widgets(base, financials, meta):
+    st.text_input("Поиск", key="search", placeholder="Название, адрес или ИНН")
+    education = [org for org in base.territorial if org.type in {"suz", "vuz"}]
+    with st.expander("Образование"):
+        for key, attr, title in (
+            ("kinds", "kind", "Вид"),
+            ("founders", "founder", "Учредитель"),
+            ("ownerships", "ownership", "Форма собственности"),
+            ("org_statuses", "org_status", "Статус организации"),
+        ):
+            options = sorted({getattr(org, attr) for org in education if getattr(org, attr)})
+            _clamp(key, options)
+            st.multiselect(title, options, key=key)
+        if st.session_state.branch not in {"все", "головная", "филиал"}:
+            st.session_state.branch = "все"
+        st.radio("Головная или филиал", ["все", "головная", "филиал"], key="branch", horizontal=True)
+    values = {
+        "type_suz": st.session_state[_layer_key("type_suz")],
+        "type_vuz": st.session_state[_layer_key("type_vuz")],
+        "type_company": st.session_state[_layer_key("type_company")],
+        "search": st.session_state.search,
+        "hide_others": st.session_state[_layer_key("hide_others")],
+        "kinds": st.session_state.kinds,
+        "founders": st.session_state.founders,
+        "ownerships": st.session_state.ownerships,
+        "org_statuses": st.session_state.org_statuses,
+        "branch": st.session_state.branch,
+        "profit_only_negative": st.session_state.profit_negative,
+        "profit_filled": st.session_state.profit_filled,
+    }
+    error = ""
+    year = None
+    if meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"]:
+        with st.expander("Компании"):
+            years = sorted({cell.year for cell in financials})
+            choices = ["последний год"] + [str(item) for item in years]
+            if st.session_state.year_choice not in choices:
+                st.session_state.year_choice = "последний год"
+            st.selectbox("Год показателя", choices, key="year_choice")
+            if st.session_state.year_choice != "последний год":
+                year = int(st.session_state.year_choice)
+            if meta["show_revenue"]:
+                st.text_input("Выручка от, млн руб.", key="rev_min")
+                st.text_input("Выручка до, млн руб.", key="rev_max")
+            if meta["show_profit"]:
+                st.text_input("Прибыль от, млн руб.", key="profit_min")
+                st.text_input("Прибыль до, млн руб.", key="profit_max")
+                st.checkbox("Только отрицательная прибыль", key="profit_negative")
+                st.checkbox("Только заполненная прибыль", key="profit_filled")
+            if meta["show_headcount"]:
+                st.text_input("Численность от", key="head_min")
+                st.text_input("Численность до", key="head_max")
+        parsed = {}
+        for source, target, as_millions in (
+            ("rev_min", "revenue_min", True),
+            ("rev_max", "revenue_max", True),
+            ("profit_min", "profit_min", True),
+            ("profit_max", "profit_max", True),
+            ("head_min", "headcount_min", False),
+            ("head_max", "headcount_max", False),
+        ):
+            try:
+                reader = money_bound if as_millions else parse_bound
+                parsed[target] = reader(st.session_state.get(source, ""))
+            except Exception:
+                parsed[target] = None
+                error = "Границу показателя не разобрали. Пустое поле значит «без границы»."
+        values.update(parsed)
+    return filters_from(values, year), error
+
+
+def _draw_map(view) -> None:
+    mode = basemap_mode()
+    if mode == "pmtiles":
+        st.caption("Подложка: файл russia.pmtiles.")
+    else:
+        st.caption("Подложка: OpenFreeMap. Файл russia.pmtiles не найден.")
+    spec = {
+        "fit_token": view.fit_token,
+        "data_token": view.data_token,
+        "mask_token": view.mask_token,
+        "center": [90, 62],
+        "zoom": 2.5,
+        "bounds": view.bounds,
+        "basemap": mode,
+        "style_url": "https://tiles.openfreemap.org/styles/positron",
+        "tile_url": f"http://127.0.0.1:{tile_port()}/russia.pmtiles" if mode == "pmtiles" else "",
+        "mask": view.mask,
+        "outline": view.outline,
+        "points": view.points,
+        "icons": _icons(),
+        "selected": st.session_state.get("selected") or "",
+        "height": 640,
+    }
+    event = agrokontur_map(spec, height=640, key="agromap")
+    if apply_marker(st.session_state, event if isinstance(event, dict) else None):
+        st.rerun()
+
+
+def _org_card(view, orgs) -> None:
+    selected = st.session_state.get("selected") or ""
+    if not selected:
+        return
+    org = next((item for item in orgs if item.row_id == selected), None)
+    if org is None:
+        return
+    with st.container(border=True):
+        st.markdown(f"**{html.escape(org.name)}**")
+        st.write(TYPE_LABEL.get(org.type, org.type))
+        st.write(org.address)
+        st.write(f"{org.subject_name} · {org.settlement}".strip(" ·"))
+        st.write(_status_text(org.status))
+        if org.inn:
+            st.write(f"ИНН {org.inn}")
+        if org.website:
+            st.write(org.website)
+        if org.type == "company":
+            part = view.header.revenue.participation.get(org.row_id, "")
+            key = view.header.revenue.row_key.get(org.row_id)
+            amount = view.header.revenue.values.get(key) if key else None
+            bucket = view.header.revenue.buckets.get(key) if key else ""
+            if amount is not None and bucket in {"N", "Q", "U"}:
+                st.write(f"Выручка {format_millions(amount)} млн руб. · {part}")
+            elif part:
+                st.write(part)
+        st.markdown("**в том же контуре**")
+        neighbors = [
+            item.name
+            for item in view.pops.registry
+            if item.subject_code == org.subject_code and item.row_id != org.row_id
+        ]
+        if neighbors:
+            st.write(", ".join(neighbors[:12]))
+        else:
+            st.write("других строк среза в этом контуре нет")
+
+
+def _metrics(view) -> None:
+    header = view.header
+    cards = [
+        _card("СУЗы", str(header.suz_map), f"на карте · в реестре {header.suz_registry}", "green"),
+        _card("Вузы", str(header.vuz_map), f"на карте · в реестре {header.vuz_registry}", "green"),
+        _card("Компании", str(header.company_map), f"на карте · в реестре {header.company_registry}", "green"),
+        _card("Площадок на одну образовательную", header.ratio_text, "отношение компаний реестра к СУЗам и вузам", "cyan"),
+        _card("Доля на карте", header.share_text, "строки с меткой от строк реестра", "cyan"),
+    ]
+    sites = header.company_registry
+    if header.show_revenue:
+        cards.append(_money_card("Выручка", header.revenue, header.revenue_message, sites))
+    if header.show_profit:
+        cards.append(_money_card("Прибыль", header.profit, header.profit_message, sites))
+    if header.show_headcount:
+        cards.append(_money_card("Численность", header.headcount, "", sites, millions=False))
+    st.markdown('<div class="ak-grid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+
+
+def _signals(view) -> None:
+    st.markdown("**Сигналы для разбора**")
+    if view.header.signal_note:
+        st.caption(view.header.signal_note)
+    if not view.header.signal_list:
+        st.write("Сигналов по порогам нет.")
+        return
+    for item in view.header.signal_list:
+        st.markdown(f'<div class="ak-card ak-signal">{html.escape(item.text)}</div>', unsafe_allow_html=True)
+
+
+def _tables(view) -> None:
+    tabs = st.tabs(["СУЗы", "Вузы", "Компании", "Территории", "Качество адресов"])
+    with tabs[0]:
+        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view)
+    with tabs[1]:
+        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view)
+    with tabs[2]:
+        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view)
+    with tabs[3]:
+        _territory_table(view)
+    with tabs[4]:
+        if view.pops.unmatched:
+            st.caption(f"Без субъекта, видно только по России: {len(view.pops.unmatched)}")
+        _org_table(view.pops.quality, "quality", False, view)
+
+
+def _org_table(rows, key: str, company: bool, view) -> None:
+    if not rows:
+        st.write("В срезе нет строк")
+        return
+    records = []
+    for org in rows:
+        record = {
+            "Наименование": org.name,
+            "Населённый пункт": org.settlement,
+            "Адрес": org.address,
+            "Статус": _status_text(org.status),
+        }
+        if company:
+            part = view.header.revenue.participation.get(org.row_id, "")
+            money_key = view.header.revenue.row_key.get(org.row_id)
+            amount = view.header.revenue.values.get(money_key) if money_key else None
+            bucket = view.header.revenue.buckets.get(money_key) if money_key else ""
+            record = {
+                "Наименование": org.name,
+                "ИНН": org.inn or "",
+                "Адрес": org.address,
+                "Статус": _status_text(org.status),
+                "Выручка, млн руб.": format_millions(amount) if amount is not None and bucket in {"N", "Q", "U"} else "",
+                "Участие": part,
+            }
+        records.append(record)
+    event = st.dataframe(
+        pd.DataFrame(records),
+        hide_index=True,
+        width="stretch",
+        on_select="rerun",
+        selection_mode="single-row",
+        key=f"table-{key}-{view.fit_token}",
+    )
+    picked = _picked(event)
+    if not picked or picked[0] >= len(rows):
+        return
+    token = f"{key}:{rows[picked[0]].row_id}"
+    if token != st.session_state.get("table_token"):
+        st.session_state.table_token = token
+        st.session_state.selected = rows[picked[0]].row_id
+        st.rerun()
+
+
+def _territory_table(view) -> None:
+    grouped: dict[str, list] = {}
+    for org in view.pops.territorial:
+        grouped.setdefault(org.subject_code, []).append(org)
+    if not grouped:
+        st.write("В контуре нет строк реестра")
+        return
+    signal_codes = {item.subject_code for item in view.header.signal_list}
+    records = []
+    for code, rows in sorted(grouped.items(), key=lambda item: item[1][0].subject_name):
+        records.append(
+            {
+                "Субъект": rows[0].subject_name,
+                "СУЗы": sum(1 for org in rows if org.type == "suz"),
+                "Вузы": sum(1 for org in rows if org.type == "vuz"),
+                "Компании": sum(1 for org in rows if org.type == "company"),
+                "На карте": sum(1 for org in rows if org.status == "on_map"),
+                "Сигнал": "да" if code in signal_codes else "нет",
+            }
+        )
+    st.dataframe(pd.DataFrame(records), hide_index=True, width="stretch")
+
+
+def _exports(conn, user, meta, view, financials) -> None:
+    brief, file_col = st.columns(2)
+    with brief:
+        if st.button("Справка", type="primary", key="brief"):
+            st.session_state.show_brief = not st.session_state.get("show_brief")
+    payload = build_workbook(
+        view.pops,
+        financials,
+        view.filters.year,
+        version_id=int(meta["id"]),
+        territory=view.territory_name,
+        login=user.login,
+        show_revenue=bool(meta["show_revenue"]),
+        show_profit=bool(meta["show_profit"]),
+        show_headcount=bool(meta["show_headcount"]),
+    )
+    name = f"AgroKontur_srez_{meta['id']}_{moscow_stamp()}.xlsx"
+    with file_col:
+        clicked = st.download_button(
+            "Файл",
+            data=payload,
+            file_name=name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            key="export-file",
+        )
+    if clicked:
+        write_event(conn, user.login, "export", int(meta["id"]), result="выгрузка")
+        conn.commit()
+    if st.session_state.get("show_brief"):
+        with st.container(border=True):
+            st.markdown(f"**Справка. {html.escape(view.territory_name)}**")
+            st.write(view.header.revenue.caption)
+            st.write("Соседство в одном контуре не означает договора.")
+            for item in view.header.signal_list:
+                st.write(item.text)
+            for org, how in top_companies(view.pops.registry, financials, view.filters.year):
+                st.write(f"{org.name} — {how}")
+
+
+def _version_page(conn: sqlite3.Connection, user) -> None:
+    st.subheader("Версия реестра")
+    if user.role == "steward":
+        _upload(conn, user)
+        _queue(conn, user, editable=True)
+    elif user.role == "product_owner":
+        _queue(conn, user, editable=False)
+    else:
+        _queue(conn, user, editable=False)
+    if user.role in {"steward", "product_owner"}:
+        _rollback(conn, user)
+
+
+def _upload(conn: sqlite3.Connection, user) -> None:
+    uploaded = st.file_uploader("Файл xlsx или csv", type=["xlsx", "csv"])
+    if uploaded is None:
+        return
+    suffix = Path(uploaded.name).suffix.lower()
+    if suffix not in {".xlsx", ".csv"}:
+        st.error("Принимаются xlsx и csv в UTF-8.")
+        return
+    target = data_dir() / "uploads" / Path(uploaded.name).name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(uploaded.getvalue())
+    columns = _columns(target)
+    mapped = {}
+    choices = ["—"] + columns
+    for key, title, required in FIELDS:
+        picked = st.selectbox(title + (" *" if required else ""), choices, key=f"col-{key}")
+        if picked != "—":
+            mapped[key] = picked
+    constant = st.selectbox("Тип, если столбца нет", ["из столбца", "суз", "вуз", "компания"])
+    unit = st.radio("Единица денег", ["рубли", "тысячи рублей"], horizontal=True)
+    year = int(st.number_input("Год, если столбца года нет", min_value=1990, max_value=2100, value=2024, step=1))
+    verified = st.checkbox("Координаты в файле уже проверены как здание")
+    if st.button("Прочитать файл", type="primary"):
+        options = LoadOptions(
+            columns=mapped,
+            constant_type=None if constant == "из столбца" else constant,
+            constant_year=year,
+            unit="rub" if unit == "рубли" else "thousand",
+            coordinates_verified=verified,
+        )
+        st.session_state.load = read_table(target, options)
+        st.session_state.load_name = target.name
+    result = st.session_state.get("load")
+    if result is None:
+        return
+    if not result.ok:
+        st.error(result.reason)
+        return
+    st.write(f"Строк в черновик: {len(result.orgs)}. Показатели: выручка {'да' if result.show_revenue else 'нет'}, прибыль {'да' if result.show_profit else 'нет'}.")
+    if result.protocol:
+        st.text("\n".join(result.protocol[:80]))
+    if st.button("Создать черновик"):
+        book = _book()
+        if book is None:
+            st.error("Справочник контуров не собран.")
+            return
+        notes = attach_contours(result.orgs, book)
+        version_id = create_draft(
+            conn,
+            f"файл {st.session_state.get('load_name', '')}",
+            result.factor,
+            result.show_revenue,
+            result.show_profit,
+            result.show_headcount,
+        )
+        save_rows(conn, version_id, result.orgs, result.financials)
+        conn.commit()
+        st.session_state.draft_id = version_id
+        st.session_state.load = None
+        if notes:
+            st.session_state.place_notes = notes[:40]
+        st.rerun()
+    notes = st.session_state.get("place_notes") or []
+    if notes:
+        st.caption("\n".join(notes))
+
+
+def _columns(path: Path) -> list[str]:
+    frame = pd.read_csv(path, nrows=0) if path.suffix.lower() == ".csv" else pd.read_excel(path, nrows=0)
+    return [str(column).strip() for column in frame.columns]
+
+
+def _queue(conn: sqlite3.Connection, user, editable: bool) -> None:
+    drafts = list(conn.execute("SELECT * FROM version WHERE state='draft' ORDER BY id DESC"))
+    if not drafts:
+        st.write("Черновиков нет.")
+        return
+    labels = {f"черновик {row['id']}": int(row["id"]) for row in drafts}
+    draft_id = labels[st.selectbox("Черновик", list(labels))]
+    orgs, _cells = load_orgs(conn, draft_id)
+    decisions = {
+        row["row_id"]: row["decision"]
+        for row in conn.execute("SELECT row_id, decision FROM queue_decision WHERE version_id=?", (draft_id,))
+    }
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Строка": org.row_id,
+                    "Тип": TYPE_LABEL.get(org.type, org.type),
+                    "Наименование": org.name,
+                    "Статус": _status_text(org.status),
+                    "Решение": decisions.get(org.row_id, "нет"),
+                }
+                for org in orgs
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    if not editable:
+        st.caption("Очередь открыта только для чтения.")
+        return
+    if len(orgs) > 200:
+        row_id = st.text_input("Код строки")
+    else:
+        options = {f"{org.row_id} — {org.name}": org.row_id for org in orgs}
+        row_id = options[st.selectbox("Строка", list(options))] if options else ""
+    decision = st.radio(
+        "Решение",
+        ["готово к публикации", "оставить без метки", "исключить"],
+        horizontal=True,
+    )
+    reason = st.text_input("Причина исключения")
+    lat_text = st.text_input("Широта, если точка ставится вручную")
+    lon_text = st.text_input("Долгота, если точка ставится вручную")
+    code = {"готово к публикации": "ready", "оставить без метки": "leave", "исключить": "exclude"}[decision]
+    if st.button("Записать решение", type="primary"):
+        if not row_id:
+            st.error("Выберите строку")
+            return
+        lat = lon = None
+        if lat_text.strip() or lon_text.strip():
+            try:
+                lat = float(lat_text.replace(",", "."))
+                lon = float(lon_text.replace(",", "."))
+            except ValueError:
+                st.error("Широту и долготу не разобрали")
+                return
+            if not coordinate_ok(lat, lon):
+                st.error("Координата вне пределов")
+                return
+        try:
+            set_decision(conn, draft_id, row_id, code, reason=reason, login=user.login, lat=lat, lon=lon)
+        except PublishError as exc:
+            st.error(str(exc))
+            return
+        book = _book()
+        if book is not None and code != "exclude":
+            refresh_status(conn, draft_id, row_id, book)
+        st.rerun()
+    org = next((item for item in orgs if item.row_id == row_id), None)
+    if org and org.type == "company" and st.button("Подтвердить знак выручки"):
+        set_decision(conn, draft_id, row_id, "confirm_sign", login=user.login)
+        st.rerun()
+    if st.button("Опубликовать"):
+        try:
+            publish(conn, draft_id, user.login)
+        except PublishError as exc:
+            st.error(str(exc))
+            if exc.pending:
+                st.write("Без решения: " + ", ".join(exc.pending[:30]))
+        else:
+            st.session_state.version_id = draft_id
+            st.rerun()
+    st.caption("Команда ниже не вычисляет новые координаты. Строки без готовой точки публикуются без метки.")
+    if st.button("Опубликовать уже подтверждённые точки"):
+        try:
+            named = publish_known_points(conn, draft_id, user.login)
+        except PublishError as exc:
+            st.error(str(exc))
+            return
+        if named:
+            st.session_state.place_notes = named[:40]
+        st.session_state.version_id = draft_id
+        st.rerun()
+    if st.button("Удалить черновик"):
+        delete_draft(conn, draft_id)
+        st.rerun()
+
+
+def _rollback(conn: sqlite3.Connection, user) -> None:
+    rows = list(
+        conn.execute(
+            "SELECT id, state, is_current FROM version WHERE state IN ('published', 'retired') ORDER BY id DESC"
+        )
+    )
+    if not rows:
+        return
+    labels = {
+        f"версия {row['id']}, {row['state']}" + (" · рабочая" if row["is_current"] else ""): int(row["id"])
+        for row in rows
+    }
+    picked = labels[st.selectbox("Откат к версии", list(labels))]
+    if st.button("Сделать рабочей"):
+        try:
+            rollback(conn, picked, user.login)
+        except PublishError as exc:
+            st.error(str(exc))
+        else:
+            st.rerun()

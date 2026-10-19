@@ -1,0 +1,36 @@
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    AGRO_DATA_DIR=/var/lib/agrokontur \
+    AGRO_PORT=8741 \
+    AGRO_GEOCODER=off \
+    STREAMLIT_SERVER_HEADLESS=true \
+    STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
+    STREAMLIT_SERVER_PORT=8741 \
+    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -c "import streamlit, geopandas, shapely, pyogrio, openpyxl, PIL, argon2"
+
+COPY src ./src
+# Файл библиотеки содержит нулевые байты и при копировании с Windows обрезался.
+# В образ он попадает сжатым и распаковывается уже внутри.
+RUN python -c "import gzip, pathlib; root=pathlib.Path('/app/src/agrokontur/ui/map_component/frontend'); blob=gzip.decompress((root/'maplibre-gl.js.gz').read_bytes()); target=root/'maplibre-gl.js'; target.write_bytes(blob); (root/'maplibre-gl.js.gz').unlink(); assert len(blob)>900_000, len(blob)"
+COPY data/contours/territories.gpkg data/contours/districts.csv data/contours/subject_district.csv data/contours/settlements.csv data/contours/
+COPY data/raw/agrarnye_vuzy_i_ssuzy.xlsx data/raw/spark_kompanii_koordinaty.xlsx data/raw/
+COPY .streamlit ./.streamlit
+
+RUN mkdir -p /var/lib/agrokontur
+
+EXPOSE 8741
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8741/_stcore/health')"
+
+CMD ["python", "-m", "streamlit", "run", "src/agrokontur/ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8741", "--server.headless", "true", "--server.fileWatcherType", "none"]

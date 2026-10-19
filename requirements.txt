@@ -1,0 +1,14 @@
+# Версии зафиксированы после проверки связки. Карта MVP — компонент
+# src/agrokontur/ui/map_component, потому что maplibre.streamlit.st_maplibre
+# возвращает None и не выполняет СП-4. Пакет maplibre оставлен как первая попытка ТТ-01.
+maplibre==0.3.6
+streamlit==1.50.0
+shapely==2.1.1
+pandas==2.3.3
+openpyxl==3.1.5
+argon2-cffi==25.1.0
+pytest==8.4.2
+pyogrio==0.11.1
+pyproj==3.7.2
+geopandas==1.1.1
+pillow==11.3.0

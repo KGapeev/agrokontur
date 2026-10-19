@@ -1,0 +1,25 @@
+name: agrokontur
+
+services:
+  agrokontur:
+    build: .
+    image: agrokontur:local
+    ports:
+      - "8741:8741"
+    environment:
+      AGRO_PORT: "8741"
+      AGRO_GEOCODER: "off"
+      AGRO_SEED_FIXTURE: "1"
+      AGRO_DATA_DIR: /var/lib/agrokontur
+      AGRO_BOOTSTRAP_LOGIN: ${AGRO_BOOTSTRAP_LOGIN:-admin}
+      AGRO_BOOTSTRAP_PASSWORD: ${AGRO_BOOTSTRAP_PASSWORD:-Kontur-admin-8741}
+      AGRO_DEMO_ANALYST_LOGIN: ${AGRO_DEMO_ANALYST_LOGIN:-analyst}
+      AGRO_DEMO_ANALYST_PASSWORD: ${AGRO_DEMO_ANALYST_PASSWORD:-Analitik-210}
+      AGRO_DEMO_STEWARD_LOGIN: ${AGRO_DEMO_STEWARD_LOGIN:-steward}
+      AGRO_DEMO_STEWARD_PASSWORD: ${AGRO_DEMO_STEWARD_PASSWORD:-Rasporyaditel-55}
+    volumes:
+      - agrokontur-data:/var/lib/agrokontur
+    restart: unless-stopped
+
+volumes:
+  agrokontur-data:
