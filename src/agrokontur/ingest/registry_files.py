@@ -20,7 +20,7 @@ from agrokontur.ingest.subjects import alias_index, resolve_subject
 EDUCATION_FILE = "agrarnye_vuzy_i_ssuzy.xlsx"
 COMPANY_FILE = "spark_kompanii_koordinaty.xlsx"
 MILLION = Decimal(1_000_000)
-YEAR = 2025
+YEARS = (2021, 2022, 2023, 2024, 2025)
 _CITY = re.compile(r"(?i)(?:^|,\s*)г\.\s+(?!о\.)([^,]{2,60})")
 _TYPE = {"вуз": "vuz", "ссуз": "suz", "суз": "suz"}
 
@@ -203,6 +203,7 @@ def _companies(
         if ogrn:
             seen.add(key)
         subject = resolve_subject(address, book, aliases)
+        inn = _inn(row.get("Код налогоплательщика"))
         org = Org(
             row_id=row_id,
             type="company",
@@ -213,25 +214,37 @@ def _companies(
             subject_name=subject.name if subject else _region_hint(address),
             subject_code=subject.code if subject else "",
             settlement=_city(address),
+            inn=inn,
             ogrn=ogrn,
+            phone=_text(row.get("Телефон")),
+            website=_text(row.get("Сайт в сети Интернет")),
             okved=_text(row.get("Вид деятельности/отрасль")),
             segment="не классифицировано",
-            accepted_without_inn=True,
+            accepted_without_inn=not inn,
         )
         _point(org, row.get("Координаты"))
         orgs.append(org)
-        # Ключ денег — идентификатор строки, не ИНН: в файле ИНН нет, суммы в N не входят.
-        for indicator, raw in (
-            ("revenue", row.get("2025, Выручка, млн. RUB")),
-            ("profit", row.get("2025, Чистая прибыль (убыток), млн. RUB")),
-        ):
-            amount = _rub_from_millions(raw)
-            if amount is None:
-                continue
-            cells.append(MoneyCell(row_id, indicator, YEAR, amount))
-            if indicator == "revenue" and amount < 0:
-                notes.append(f"{name}: выручка отрицательна и требует подтверждения")
-        headcount = _count(row.get("2025, Среднесписочная численность работников"))
-        if headcount is not None:
-            cells.append(MoneyCell(row_id, "headcount", YEAR, headcount))
+        # С ИНН суммы склеиваются по организации. Без ИНН ключ — строка, в сумму N она не входит.
+        money_key = inn or row_id
+        for year in YEARS:
+            for indicator, column in (
+                ("revenue", f"{year}, Выручка, млн. RUB"),
+                ("profit", f"{year}, Чистая прибыль (убыток), млн. RUB"),
+            ):
+                amount = _rub_from_millions(row.get(column))
+                if amount is None:
+                    continue
+                cells.append(MoneyCell(money_key, indicator, year, amount))
+                if indicator == "revenue" and amount < 0:
+                    notes.append(f"{name}: выручка {year} отрицательна и требует подтверждения")
+            headcount = _count(row.get(f"{year}, Среднесписочная численность работников"))
+            if headcount is not None:
+                cells.append(MoneyCell(money_key, "headcount", year, headcount))
     return orgs, cells
+
+
+def _inn(value: object) -> str | None:
+    digits = "".join(ch for ch in _text(value) if ch.isdigit())
+    if len(digits) in (10, 12):
+        return digits
+    return None

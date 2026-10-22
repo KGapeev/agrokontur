@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from agrokontur.auth.service import ROLES, authenticate, create_user, disable_user, list_users
@@ -576,6 +577,65 @@ def _metrics(view) -> None:
     if header.show_headcount:
         cards.append(_money_card("Численность", header.headcount, "", sites, millions=False))
     st.markdown('<div class="ak-grid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+    _company_chart(view)
+
+
+def _company_chart(view) -> None:
+    """Один ряд столбцов из того же реестра, что и карточки. Сумма столбцов равна числу компаний реестра."""
+
+    rows = [org for org in view.pops.registry if org.type == "company"]
+    if len(rows) < 2:
+        return
+    codes = view.selection.subject_codes
+    by_place = codes is not None and len(codes) == 1
+    grouped: dict[str, int] = {}
+    for org in rows:
+        if by_place:
+            label = org.settlement or "населённый пункт не указан"
+        else:
+            label = org.subject_name or "субъект не сопоставлен"
+        grouped[label] = grouped.get(label, 0) + 1
+    if len(grouped) < 2:
+        return
+    ordered = sorted(grouped.items(), key=lambda item: (-item[1], item[0]))
+    head = ordered[:12]
+    rest = sum(count for _name, count in ordered[12:])
+    if rest:
+        head.append(("остальные", rest))
+    names = [name for name, _count in reversed(head)]
+    counts = [count for _name, count in reversed(head)]
+    title = "Компании реестра по населённым пунктам" if by_place else "Компании реестра по субъектам"
+    st.markdown(f"**{html.escape(title)}**")
+    figure = go.Figure(
+        go.Bar(
+            x=counts,
+            y=names,
+            orientation="h",
+            marker_color="#5858F8",
+            text=counts,
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="%{y}: %{x} компаний<extra></extra>",
+        )
+    )
+    figure.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"family": "Manrope, sans-serif", "color": "#4D5759", "size": 13},
+        margin={"l": 8, "r": 36, "t": 4, "b": 4},
+        height=max(220, 36 * len(names) + 24),
+        showlegend=False,
+        xaxis={"title": "компаний в реестре", "gridcolor": "#E4E4E4", "zeroline": False},
+        yaxis={"showgrid": False},
+    )
+    st.plotly_chart(figure, use_container_width=True, config={"displayModeBar": False})
+    st.caption(
+        f"Столбцы складываются в {len(rows)} — это компании реестра в текущем срезе. "
+        f"На карте из них {view.header.company_map}. "
+        "Цвет один, тот же, что у точек компаний. "
+        "Координаты домов лежат в файле: прежние точки по ОГРН и поиск Photon по OpenStreetMap. "
+        "Центр населённого пункта в файл не записывается."
+    )
 
 
 def _signals(view) -> None:

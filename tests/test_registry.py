@@ -206,7 +206,11 @@ def test_region_search_and_filtered_revenue_sum():
     assert capped.header.suz_map == russia.header.suz_map
     assert capped.header.vuz_map == russia.header.vuz_map
     manual = sum(
-        (capped.header.revenue.values[key] for key, bucket in capped.header.revenue.buckets.items() if bucket == "U"),
+        (
+            capped.header.revenue.values[key]
+            for key, bucket in capped.header.revenue.buckets.items()
+            if bucket in {"N", "U"}
+        ),
         start=0,
     )
     assert capped.header.revenue.total == manual

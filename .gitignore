@@ -8,5 +8,6 @@ data/agrokontur.sqlite-*
 data/russia.pmtiles
 data/uploads/
 data/samples/
+data/contours/source/
 *~
 \#*\#
