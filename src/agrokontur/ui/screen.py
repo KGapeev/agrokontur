@@ -33,10 +33,19 @@ from agrokontur.ingest.publish import (
 )
 from agrokontur.ingest.reader import LoadOptions, read_table
 from agrokontur.journal.log import write_event
-from agrokontur.storage.db import current_version, load_orgs, save_rows
+from agrokontur.storage.db import apply_sample_flags, current_version, load_company_attrs, load_orgs, save_rows
 from agrokontur.ui.map_component import agrokontur_map
 from agrokontur.ui.state import DEFAULTS, apply_marker
-from agrokontur.ui.view import build_slice, filters_from, money_bound, moscow_date, parse_bound, resolve_territory, unit_label
+from agrokontur.ui.view import (
+    build_slice,
+    company_chart_bars,
+    filters_from,
+    money_bound,
+    moscow_date,
+    parse_bound,
+    resolve_territory,
+    unit_label,
+)
 
 ROLE_LABEL = {
     "analyst": "аналитик",
@@ -345,6 +354,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
         st.error("Справочник контуров не собран.")
         return
     orgs, financials = load_orgs(conn, int(meta["id"]))
+    apply_sample_flags(orgs, load_company_attrs(conn, int(meta["id"])))
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
     district_code, subject_code, settlement_code = _territory_widgets(book)
@@ -452,6 +462,7 @@ def _filter_widgets(base, financials, meta):
         "branch": st.session_state.branch,
         "profit_only_negative": st.session_state.profit_negative,
         "profit_filled": st.session_state.profit_filled,
+        "sample_only": bool(st.session_state.get("sample_only", True)),
     }
     error = ""
     year = None
@@ -464,6 +475,7 @@ def _filter_widgets(base, financials, meta):
             st.selectbox("Год показателя", choices, key="year_choice")
             if st.session_state.year_choice != "последний год":
                 year = int(st.session_state.year_choice)
+            st.checkbox("Только выборка из нового файла", key="sample_only")
             if meta["show_revenue"]:
                 st.text_input("Выручка от, млн руб.", key="rev_min")
                 st.text_input("Выручка до, млн руб.", key="rev_max")
@@ -584,27 +596,11 @@ def _company_chart(view) -> None:
     """Один ряд столбцов из того же реестра, что и карточки. Сумма столбцов равна числу компаний реестра."""
 
     rows = [org for org in view.pops.registry if org.type == "company"]
-    if len(rows) < 2:
+    title, head = company_chart_bars(view.pops.registry, view.selection.subject_codes)
+    if len(rows) < 2 or len(head) < 2:
         return
-    codes = view.selection.subject_codes
-    by_place = codes is not None and len(codes) == 1
-    grouped: dict[str, int] = {}
-    for org in rows:
-        if by_place:
-            label = org.settlement or "населённый пункт не указан"
-        else:
-            label = org.subject_name or "субъект не сопоставлен"
-        grouped[label] = grouped.get(label, 0) + 1
-    if len(grouped) < 2:
-        return
-    ordered = sorted(grouped.items(), key=lambda item: (-item[1], item[0]))
-    head = ordered[:12]
-    rest = sum(count for _name, count in ordered[12:])
-    if rest:
-        head.append(("остальные", rest))
     names = [name for name, _count in reversed(head)]
     counts = [count for _name, count in reversed(head)]
-    title = "Компании реестра по населённым пунктам" if by_place else "Компании реестра по субъектам"
     st.markdown(f"**{html.escape(title)}**")
     figure = go.Figure(
         go.Bar(

@@ -66,6 +66,12 @@ def money_bound(text: str) -> float | None:
     return float(rubles)
 
 
+def _optional_number(value):
+    if value is None or value == "":
+        return None
+    return value
+
+
 def filters_from(values: dict, year: int | None) -> Filters:
     types = set()
     if values.get("type_suz", True):
@@ -86,14 +92,15 @@ def filters_from(values: dict, year: int | None) -> Filters:
         search=values.get("search") or "",
         hide_others=bool(values.get("hide_others")),
         year=year,
-        revenue_min=values.get("revenue_min"),
-        revenue_max=values.get("revenue_max"),
-        profit_min=values.get("profit_min"),
-        profit_max=values.get("profit_max"),
+        revenue_min=_optional_number(values.get("revenue_min")),
+        revenue_max=_optional_number(values.get("revenue_max")),
+        profit_min=_optional_number(values.get("profit_min")),
+        profit_max=_optional_number(values.get("profit_max")),
         profit_only_negative=bool(values.get("profit_only_negative")),
         profit_filled=bool(values.get("profit_filled")),
-        headcount_min=values.get("headcount_min"),
-        headcount_max=values.get("headcount_max"),
+        headcount_min=_optional_number(values.get("headcount_min")),
+        headcount_max=_optional_number(values.get("headcount_max")),
+        sample_only=bool(values.get("sample_only", False)),
         kinds=set(values.get("kinds") or []),
         founders=set(values.get("founders") or []),
         ownerships=set(values.get("ownerships") or []),
@@ -150,6 +157,27 @@ def _visual(geoms: list):
         # Упрощение только для заливки. Покрытие точки считается по исходной геометрии.
         prepared.append(geom.simplify(0.02, preserve_topology=True))
     return prepared
+
+
+def company_chart_bars(rows: list[Org], subject_codes: set[str] | None) -> tuple[str, list[tuple[str, int]]]:
+    """Столбцы диаграммы компаний. Сумма чисел равна числу компаний реестра, хвост собран в «остальные»."""
+
+    companies = [org for org in rows if org.type == "company"]
+    by_place = subject_codes is not None and len(subject_codes) == 1
+    grouped: dict[str, int] = {}
+    for org in companies:
+        if by_place:
+            label = org.settlement or "населённый пункт не указан"
+        else:
+            label = org.subject_name or "субъект не сопоставлен"
+        grouped[label] = grouped.get(label, 0) + 1
+    ordered = sorted(grouped.items(), key=lambda item: (-item[1], item[0]))
+    head = ordered[:12]
+    rest = sum(count for _name, count in ordered[12:])
+    if rest:
+        head.append(("остальные", rest))
+    title = "Компании реестра по населённым пунктам" if by_place else "Компании реестра по субъектам"
+    return title, head
 
 
 def _points(rows: list[Org]) -> dict[str, dict]:

@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 from agrokontur.config import db_path
-from agrokontur.domain.models import MoneyCell, Org
+from agrokontur.domain.models import CompanyAttr, MetricDef, MoneyCell, Org
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS version (
@@ -107,6 +107,24 @@ CREATE TABLE IF NOT EXISTS setting (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS metric_def (
+    version_id INTEGER NOT NULL,
+    code TEXT NOT NULL,
+    title_ru TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    additive INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (version_id, code)
+);
+CREATE TABLE IF NOT EXISTS company_attr (
+    version_id INTEGER NOT NULL,
+    row_id TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY (version_id, row_id, title)
+);
+CREATE INDEX IF NOT EXISTS ix_financial_vi ON financial(version_id, indicator, year);
 """
 
 
@@ -171,10 +189,48 @@ def load_orgs(conn: sqlite3.Connection, version_id: int) -> tuple[list[Org], lis
     return orgs, cells
 
 
-def save_rows(conn: sqlite3.Connection, version_id: int, orgs: list[Org], financials: list[MoneyCell]) -> None:
+def load_metric_defs(conn: sqlite3.Connection, version_id: int) -> list[MetricDef]:
+    return [
+        MetricDef(row["code"], row["title_ru"], row["unit"], bool(row["additive"]), int(row["ord"]))
+        for row in conn.execute(
+            "SELECT code, title_ru, unit, additive, ord FROM metric_def WHERE version_id=? ORDER BY ord, code",
+            (version_id,),
+        )
+    ]
+
+
+def load_company_attrs(conn: sqlite3.Connection, version_id: int) -> list[CompanyAttr]:
+    return [
+        CompanyAttr(row["row_id"], int(row["ord"]), row["title"], row["value"] or "")
+        for row in conn.execute(
+            "SELECT row_id, ord, title, value FROM company_attr WHERE version_id=? ORDER BY row_id, ord, title",
+            (version_id,),
+        )
+    ]
+
+
+def apply_sample_flags(orgs: list[Org], attrs: list[CompanyAttr]) -> None:
+    """Метка выборки живёт в company_attr, чтобы таблицу org не расширять."""
+
+    flags = {item.row_id: item.value == "да" for item in attrs if item.title == "Выборка"}
+    for org in orgs:
+        if org.row_id in flags:
+            org.in_sample = flags[org.row_id]
+
+
+def save_rows(
+    conn: sqlite3.Connection,
+    version_id: int,
+    orgs: list[Org],
+    financials: list[MoneyCell],
+    metrics: list[MetricDef] | None = None,
+    attrs: list[CompanyAttr] | None = None,
+) -> None:
     conn.execute("DELETE FROM org WHERE version_id=?", (version_id,))
     conn.execute("DELETE FROM financial WHERE version_id=?", (version_id,))
     conn.execute("DELETE FROM coordinate WHERE version_id=?", (version_id,))
+    conn.execute("DELETE FROM metric_def WHERE version_id=?", (version_id,))
+    conn.execute("DELETE FROM company_attr WHERE version_id=?", (version_id,))
     conn.executemany(
         """
         INSERT INTO org (
@@ -235,6 +291,22 @@ def save_rows(conn: sqlite3.Connection, version_id: int, orgs: list[Org], financ
             if org.lat is not None and org.lon is not None
         ],
     )
+    if metrics:
+        conn.executemany(
+            """
+            INSERT INTO metric_def (version_id, code, title_ru, unit, additive, ord)
+            VALUES (?,?,?,?,?,?)
+            """,
+            [(version_id, item.code, item.title_ru, item.unit, int(item.additive), item.ord) for item in metrics],
+        )
+    if attrs:
+        conn.executemany(
+            """
+            INSERT INTO company_attr (version_id, row_id, ord, title, value)
+            VALUES (?,?,?,?,?)
+            """,
+            [(version_id, item.row_id, item.ord, item.title, item.value) for item in attrs],
+        )
 
 
 def current_version(conn: sqlite3.Connection) -> sqlite3.Row | None:

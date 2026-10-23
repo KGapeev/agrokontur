@@ -10,7 +10,7 @@ import pandas as pd
 from agrokontur.domain.models import MoneyCell, Org
 from agrokontur.domain.textnorm import fold
 
-FORBIDDEN = ("директор", "паспорт", "личная почта", "личный телефон")
+FORBIDDEN = ("руковод", "директор", "паспорт", "личная почта", "личный телефон")
 TYPE_ALIASES = {
     "суз": "suz",
     "ссуз": "suz",
@@ -78,7 +78,9 @@ def _number(value) -> float | None:
 
 
 def _digits(value: str) -> str:
-    return "".join(ch for ch in value if ch.isdigit())
+    from agrokontur.ingest.spark import identifier_digits
+
+    return identifier_digits(value)
 
 
 def read_table(path: Path, options: LoadOptions) -> LoadResult:
@@ -144,7 +146,7 @@ def read_table(path: Path, options: LoadOptions) -> LoadResult:
             phone=_text(_cell(row, mapped.get("phone"))),
             segment=_text(_cell(row, mapped.get("segment"))) or "не классифицировано",
             okved=_text(_cell(row, mapped.get("okved"))),
-            ogrn=_text(_cell(row, mapped.get("ogrn"))),
+            ogrn=_digits(_text(_cell(row, mapped.get("ogrn")))),
             lat=lat,
             lon=lon,
             precision=precision,

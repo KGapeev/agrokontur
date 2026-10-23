@@ -70,27 +70,32 @@ def _stamp(paths: tuple) -> str:
 def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     """Публикует вузы, СУЗы и компании, если файлы с координатами лежат в data/raw."""
 
+    from agrokontur.ingest.spark import sample_path_near
+
     paths = registry_paths()
     if paths is None:
         return None
-    stamp = _stamp(paths)
+    sample = sample_path_near(paths[1])
+    stamp = _stamp(tuple(paths) + ((sample,) if sample is not None else ()))
     saved = conn.execute("SELECT value FROM setting WHERE key='real_registry'").fetchone()
     if saved is not None and saved["value"] == stamp:
         return None
     loaded = load_registry(paths[0], paths[1], catalog())
     counts = loaded.counts()
+    sample_name = sample.name if sample is not None else "выборка не найдена"
     note = (
         "Реестр аграрных вузов, СУЗов и компаний АПК. "
+        f"Компании читаются из spark_kompanii_koordinaty.xlsx, выборка — {sample_name}. "
         "Координаты из файла: широта и долгота в одной ячейке, точность «здание». "
         "Столбцы с фамилиями в версию не входили. "
-        "Суммы СПАРК переведены из млн рублей в рубли. "
-        "ИНН, если он есть в файле, склеивает площадки одной организации. Строка без ИНН в сумму N не входит. "
+        "Суммы СПАРК переведены из млн рублей в рубли. Уставный капитал уже был в рублях. "
+        "ИНН из кода налогоплательщика склеивает площадки одной организации. Строка без ИНН в сумму N не входит. "
         f"На карте: СУЗ {counts['suz']}, вузы {counts['vuz']}, компании {counts['company']}. "
         f"Без номера дома {counts['no_house_number']}, конфликт контура {counts['contour_conflict']}, "
         f"без здания {counts['no_building']}, субъект не сопоставлен {counts['unmatched']}."
     )
     version_id = create_draft(conn, note, 1, True, True, True)
-    save_rows(conn, version_id, loaded.orgs, loaded.financials)
+    save_rows(conn, version_id, loaded.orgs, loaded.financials, loaded.metrics, loaded.attrs)
     conn.commit()
     now = datetime.now(timezone.utc).isoformat()
     conn.executemany(

@@ -232,7 +232,7 @@ def delete_draft(conn: sqlite3.Connection, version_id: int) -> None:
         return
     if row["state"] != "draft":
         raise PublishError("опубликованную версию удалять нельзя")
-    for table in ("org", "financial", "coordinate", "queue_decision", "org_issue"):
+    for table in ("org", "financial", "coordinate", "queue_decision", "org_issue", "metric_def", "company_attr"):
         conn.execute(f"DELETE FROM {table} WHERE version_id=?", (version_id,))
     conn.execute("DELETE FROM version WHERE id=?", (version_id,))
     conn.commit()

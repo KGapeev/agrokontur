@@ -16,6 +16,8 @@ DEFAULTS = {
     "profit_filled": False,
     "head_min": "",
     "head_max": "",
+    # Включено: на экране сначала видна выборка. В Filters() поле выключено, чтобы учебный эталон не пустел.
+    "sample_only": True,
     "kinds": [],
     "founders": [],
     "ownerships": [],
