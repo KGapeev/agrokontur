@@ -9,6 +9,17 @@ from agrokontur.domain.money import aggregate, row_passes_indicator
 from agrokontur.domain.textnorm import fold_settlement, search
 
 
+NO_SUBJECT = "Без субъекта"
+
+
+def subject_heading(code: str, name: str) -> str:
+    """Пустой код субъекта — одна строка «Без субъекта», а не кусок адреса вроде «г. Нигде»."""
+
+    if not (code or "").strip():
+        return NO_SUBJECT
+    return name or NO_SUBJECT
+
+
 @dataclass
 class Populations:
     territorial: list[Org] = field(default_factory=list)
@@ -91,6 +102,9 @@ def populations(
         if not org.subject_code:
             if org.status != "excluded":
                 unmatched.append(org)
+                # На всей России компания выборки без субъекта всё равно в том же срезе, что шапка и таблица.
+                if selection.is_russia and org.type == "company":
+                    territorial.append(org)
             continue
         if not _in_territory(org, selection):
             continue
@@ -120,8 +134,6 @@ def populations(
             return False
         if org.type != "company":
             return True
-        if active.sample_only and not org.in_sample:
-            return False
         if active.activities and org.okved not in active.activities:
             return False
         if active.point_marks:

@@ -58,10 +58,18 @@ def seed_fixture(conn: sqlite3.Connection) -> int | None:
     return version_id
 
 
+# Меняется вместе с правилом состава. Старый том с прежним штампом публикует новую версию.
+REGISTRY_LOGIC = "sample-is-composition-2"
+
+
 def _stamp(paths: tuple) -> str:
     digest = hashlib.sha256()
+    digest.update(b"logic:")
+    digest.update(REGISTRY_LOGIC.encode())
+    digest.update(b"\0")
     for path in paths:
         digest.update(path.name.encode())
+        digest.update(b"\0")
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
@@ -69,27 +77,36 @@ def _stamp(paths: tuple) -> str:
 def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     """Публикует вузы, СУЗы и компании, если файлы с координатами лежат в data/raw."""
 
-    from agrokontur.ingest.spark import sample_path_near
+    from agrokontur.domain.status import company_map_gap
+    from agrokontur.ingest.spark import require_sample
 
     paths = registry_paths()
     if paths is None:
         return None
-    sample = sample_path_near(paths[1])
-    stamp = _stamp(tuple(paths) + ((sample,) if sample is not None else ()))
+    sample = require_sample(paths[1])
+    stamp = _stamp(tuple(paths) + (sample,))
     saved = conn.execute("SELECT value FROM setting WHERE key='real_registry'").fetchone()
     if saved is not None and saved["value"] == stamp:
         return None
     loaded = load_registry(paths[0], paths[1], catalog())
     counts = loaded.counts()
-    sample_name = sample.name if sample is not None else "выборка не найдена"
+    sample_name = sample.name
+    protocol = next((item for item in loaded.notes if item.startswith("Выборка:")), "")
+    gap = company_map_gap(loaded.orgs)
     note = (
         "Реестр аграрных вузов, СУЗов и компаний АПК. "
-        f"Компании читаются из spark_kompanii_koordinaty.xlsx, выборка — {sample_name}. "
-        "Координаты из файла: широта и долгота в одной ячейке, точность «здание». "
+        f"Состав компаний задаёт только выборка {sample_name}. "
+        "Прежний файл spark_kompanii_koordinaty.xlsx обогащает ИНН, координаты и показатели 2021–2025 по ОГРН "
+        "и сам компании в реестр не добавляет. "
+        f"{protocol} "
+        "Координаты из прежнего файла: широта и долгота в одной ячейке, точность «здание». "
         "Столбцы с фамилиями в версию не входили. "
         "Суммы СПАРК переведены из млн рублей в рубли. Уставный капитал уже был в рублях. "
-        "ИНН из кода налогоплательщика склеивает площадки одной организации. Строка без ИНН в сумму N не входит. "
+        "ИНН из кода налогоплательщика склеивает площадки одной организации. "
+        "Строка без ИНН входит в показанную сумму отдельной величиной и с другими не склеивается. "
+        "В число организаций N она не входит. "
         f"На карте: СУЗ {counts['suz']}, вузы {counts['vuz']}, компании {counts['company']}. "
+        f"{gap} "
         f"Без номера дома {counts['no_house_number']}, конфликт контура {counts['contour_conflict']}, "
         f"без здания {counts['no_building']}, субъект не сопоставлен {counts['unmatched']}."
     )

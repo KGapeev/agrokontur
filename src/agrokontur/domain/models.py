@@ -79,8 +79,6 @@ class Filters:
     profit_filled: bool = False
     headcount_min: float | None = None
     headcount_max: float | None = None
-    # Пустое множество не отсекает. sample_only по умолчанию выключен, чтобы учебный срез не опустел.
-    sample_only: bool = False
     activities: set[str] = field(default_factory=set)
     point_marks: set[str] = field(default_factory=set)
     kinds: set[str] = field(default_factory=set)

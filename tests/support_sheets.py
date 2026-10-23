@@ -41,6 +41,18 @@ def write_sheet(path, rows, *, sheet="Sheet1", preamble=0, extra_headers=()):
 def load_pair(directory, primary_rows, sample_rows=None, *, primary_headers=(), sample_headers=()):
     primary = directory / "kompanii.xlsx"
     write_sheet(primary, primary_rows, extra_headers=primary_headers)
+    if sample_rows is None:
+        # Состав задаёт выборка. Если тест её не передал, в неё входят те же строки, что в прежний файл.
+        sample_rows = [
+            {
+                "Наименование": row.get("Наименование"),
+                "Регистрационный номер": row.get("Регистрационный номер"),
+                "Адрес (место нахождения)": row.get("Адрес (место нахождения)"),
+                "Краткое наименование": row.get("Краткое наименование") or "",
+                "Вид деятельности/отрасль": row.get("Вид деятельности/отрасль") or "",
+            }
+            for row in primary_rows
+        ]
     if sample_rows is not None:
         write_sheet(
             directory / SAMPLE_FILE,

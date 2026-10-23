@@ -11,8 +11,8 @@ from openpyxl import Workbook
 from agrokontur.domain.metrics import Header, build_header, top_companies
 from agrokontur.domain.models import MoneyCell, Org
 from agrokontur.domain.money import PART_REPEAT
-from agrokontur.domain.populations import Populations
-from agrokontur.domain.status import label
+from agrokontur.domain.populations import Populations, subject_heading
+from agrokontur.domain.status import marker_label
 
 NOTE = "Не суммируйте столбец выручки по строкам: площадки одного ИНН повторяют одно значение"
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -89,7 +89,7 @@ def _education_sheet(sheet, title: str, rows: list[Org]) -> None:
                 org.subject_name,
                 org.settlement,
                 org.address,
-                label(org.status),
+                marker_label(org),
                 "филиал" if org.is_branch else "головная",
             ]
         )
@@ -134,7 +134,7 @@ def _company_sheet(sheet, registry: list[Org], header: Header) -> None:
                 org.subject_name,
                 org.settlement,
                 org.address,
-                label(org.status),
+                marker_label(org),
                 float(revenue_value) if revenue_value is not None else None,
                 header.revenue.participation.get(org.row_id, ""),
                 float(profit_value) if profit_value is not None else None,
@@ -151,10 +151,10 @@ def _territory_sheet(sheet, pops: Populations, header: Header) -> None:
     for org in pops.territorial:
         grouped.setdefault(org.subject_code, []).append(org)
     signal_codes = {item.subject_code for item in header.signal_list}
-    for code, rows in sorted(grouped.items(), key=lambda item: item[1][0].subject_name):
+    for code, rows in sorted(grouped.items(), key=lambda item: subject_heading(item[0], item[1][0].subject_name)):
         _append(sheet, 
             [
-                rows[0].subject_name,
+                subject_heading(code, rows[0].subject_name),
                 sum(1 for org in rows if org.type == "suz"),
                 sum(1 for org in rows if org.type == "suz" and org.status == "on_map"),
                 sum(1 for org in rows if org.type == "vuz"),
@@ -171,7 +171,7 @@ def _quality_sheet(sheet, rows: list[Org]) -> None:
     sheet.title = "Качество адресов"
     _header_row(sheet, ["Тип", "Наименование", "Адрес", "Статус", "Причина"])
     for org in rows:
-        _append(sheet, [org.type, org.name, org.address, label(org.status), org.exclude_reason])
+        _append(sheet, [org.type, org.name, org.address, marker_label(org), org.exclude_reason])
 
 
 def _totals_sheet(sheet, header: Header, version_id: int, territory: str, login: str, formed_at: datetime | None) -> None:
