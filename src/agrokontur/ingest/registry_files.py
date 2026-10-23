@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import pandas as pd
 
 from agrokontur.config import APP_ROOT
-from agrokontur.domain.models import MoneyCell, Org
+from agrokontur.domain.models import CompanyAttr, MetricDef, MoneyCell, Org
 from agrokontur.domain.territory import coordinate_ok
 from agrokontur.domain.textnorm import fold
 from agrokontur.geo.contours import Catalog
@@ -19,7 +18,6 @@ from agrokontur.ingest.subjects import alias_index, resolve_subject
 
 EDUCATION_FILE = "agrarnye_vuzy_i_ssuzy.xlsx"
 COMPANY_FILE = "spark_kompanii_koordinaty.xlsx"
-MILLION = Decimal(1_000_000)
 YEARS = (2021, 2022, 2023, 2024, 2025)
 _CITY = re.compile(r"(?i)(?:^|,\s*)г\.\s+(?!о\.)([^,]{2,60})")
 _TYPE = {"вуз": "vuz", "ссуз": "suz", "суз": "suz"}
@@ -30,6 +28,8 @@ class RegistryLoad:
     orgs: list[Org] = field(default_factory=list)
     financials: list[MoneyCell] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    metrics: list[MetricDef] = field(default_factory=list)
+    attrs: list[CompanyAttr] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         result = {"rows": len(self.orgs), "on_map": 0, "no_house_number": 0, "contour_conflict": 0, "no_building": 0, "unmatched": 0}
@@ -53,6 +53,25 @@ def registry_paths() -> tuple[Path, Path] | None:
     if education.is_file() and company.is_file():
         return education, company
     return None
+
+
+def _rub_from_millions(value: object) -> float | None:
+    """Млн рублей из ячейки → рубли. Пусто и нечисловой текст остаются пустыми, не нулём."""
+
+    from agrokontur.ingest.spark import parse_number, store_amount
+
+    amount = parse_number(value)
+    if amount is None:
+        return None
+    return store_amount(amount, "млн. RUB")
+
+
+def _companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]]):
+    """Компании прежнего файла. Колонка «Руководство» в выборке рядом пропускается и загрузку не роняет."""
+
+    from agrokontur.ingest.spark import load_companies
+
+    return load_companies(companies, book, aliases)
 
 
 def parse_coordinate_pair(value: object) -> tuple[float, float] | None:
@@ -85,35 +104,6 @@ def _text(value: object) -> str:
     return text
 
 
-def _rub_from_millions(value: object) -> float | None:
-    text = _text(value).replace(" ", "").replace(",", ".")
-    if not text:
-        return None
-    try:
-        amount = Decimal(text)
-    except Exception:
-        return None
-    rub = (amount * MILLION).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-    return float(rub)
-
-
-def _count(value: object) -> float | None:
-    text = _text(value).replace(" ", "").replace(",", ".")
-    if not text:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
-def _region_hint(address: str) -> str:
-    parts = [part.strip() for part in address.split(",") if part.strip()]
-    if len(parts) > 1:
-        return parts[1][:80]
-    return ""
-
-
 def _city(address: str) -> str:
     found = _CITY.search(address)
     if not found:
@@ -131,12 +121,17 @@ def _point(org: Org, raw: object) -> None:
 
 
 def load_registry(education: Path, companies: Path, book: Catalog) -> RegistryLoad:
+    from agrokontur.ingest.spark import load_companies
+
     loaded = RegistryLoad()
     aliases = alias_index(book)
     loaded.orgs.extend(_education(education, book, aliases, loaded.notes))
-    company_orgs, cells = _companies(companies, book, aliases, loaded.notes)
-    loaded.orgs.extend(company_orgs)
-    loaded.financials.extend(cells)
+    bundle = load_companies(companies, book, aliases)
+    loaded.orgs.extend(bundle.orgs)
+    loaded.financials.extend(bundle.cells)
+    loaded.metrics.extend(bundle.metrics)
+    loaded.attrs.extend(bundle.attrs)
+    loaded.notes.extend(bundle.notes)
     loaded.notes.extend(attach_contours(loaded.orgs, book))
     return loaded
 
@@ -174,77 +169,3 @@ def _education(path: Path, book: Catalog, aliases: list[tuple[str, str]], notes:
         orgs.append(org)
     return orgs
 
-
-def _companies(
-    path: Path,
-    book: Catalog,
-    aliases: list[tuple[str, str]],
-    notes: list[str],
-) -> tuple[list[Org], list[MoneyCell]]:
-    frame = pd.read_excel(path, dtype=str)
-    blocked = [name for name in frame.columns if "руковод" in fold(name) or "директор" in fold(name)]
-    if blocked:
-        raise ValueError("в файле компаний остался столбец с фамилией: " + ", ".join(blocked))
-    orgs: list[Org] = []
-    cells: list[MoneyCell] = []
-    seen: set[tuple[str, str, str]] = set()
-    for index, row in frame.iterrows():
-        name = _text(row.get("Наименование"))
-        address = _text(row.get("Адрес (место нахождения)"))
-        ogrn = "".join(ch for ch in _text(row.get("Регистрационный номер")) if ch.isdigit())
-        row_id = f"co-{index + 1}"
-        if not name or not address:
-            notes.append(f"{row_id}: нет наименования или адреса")
-            continue
-        key = (ogrn, fold(address), "company")
-        if ogrn and key in seen:
-            notes.append(f"{name}: дубликат ОГРН, адреса и типа, в версию не вошла")
-            continue
-        if ogrn:
-            seen.add(key)
-        subject = resolve_subject(address, book, aliases)
-        inn = _inn(row.get("Код налогоплательщика"))
-        org = Org(
-            row_id=row_id,
-            type="company",
-            name=name,
-            short_name=_text(row.get("Краткое наименование")),
-            address=address,
-            status="no_building",
-            subject_name=subject.name if subject else _region_hint(address),
-            subject_code=subject.code if subject else "",
-            settlement=_city(address),
-            inn=inn,
-            ogrn=ogrn,
-            phone=_text(row.get("Телефон")),
-            website=_text(row.get("Сайт в сети Интернет")),
-            okved=_text(row.get("Вид деятельности/отрасль")),
-            segment="не классифицировано",
-            accepted_without_inn=not inn,
-        )
-        _point(org, row.get("Координаты"))
-        orgs.append(org)
-        # С ИНН суммы склеиваются по организации. Без ИНН ключ — строка, в сумму N она не входит.
-        money_key = inn or row_id
-        for year in YEARS:
-            for indicator, column in (
-                ("revenue", f"{year}, Выручка, млн. RUB"),
-                ("profit", f"{year}, Чистая прибыль (убыток), млн. RUB"),
-            ):
-                amount = _rub_from_millions(row.get(column))
-                if amount is None:
-                    continue
-                cells.append(MoneyCell(money_key, indicator, year, amount))
-                if indicator == "revenue" and amount < 0:
-                    notes.append(f"{name}: выручка {year} отрицательна и требует подтверждения")
-            headcount = _count(row.get(f"{year}, Среднесписочная численность работников"))
-            if headcount is not None:
-                cells.append(MoneyCell(money_key, "headcount", year, headcount))
-    return orgs, cells
-
-
-def _inn(value: object) -> str | None:
-    digits = "".join(ch for ch in _text(value) if ch.isdigit())
-    if len(digits) in (10, 12):
-        return digits
-    return None

@@ -6,15 +6,25 @@ import pandas as pd
 import pytest
 
 from agrokontur.domain.fixture import example_financials, example_orgs
+from agrokontur.domain.models import CompanyAttr, MetricDef
 from agrokontur.ingest.publish import (
     PublishError,
     create_draft,
     publish,
     publish_without_new_geocoding,
     rollback,
+    set_decision,
 )
 from agrokontur.ingest.reader import LoadOptions, read_table
-from agrokontur.storage.db import connect, init_db, load_orgs, save_rows
+from agrokontur.storage.db import (
+    apply_sample_flags,
+    connect,
+    init_db,
+    load_company_attrs,
+    load_metric_defs,
+    load_orgs,
+    save_rows,
+)
 
 
 def _draft(tmp_path: Path, orgs, financials=None, note="черновик"):
@@ -85,6 +95,36 @@ def test_rollback_restores_previous_without_deleting(tmp_path: Path):
     kept = conn.execute("SELECT state FROM version WHERE id=?", (second_id,)).fetchone()
     assert kept["state"] == "retired"
     assert conn.execute("SELECT COUNT(*) AS n FROM version").fetchone()["n"] == 2
+
+
+def test_publish_keeps_metrics_attrs_and_sample_mark(tmp_path: Path):
+    org = example_orgs()[0]
+    conn, version_id = _draft(tmp_path, [org])
+    save_rows(
+        conn,
+        version_id,
+        [org],
+        [],
+        [MetricDef("revenue", "Выручка", "руб.", True, 1)],
+        [CompanyAttr(org.row_id, 1, "Выборка", "да"), CompanyAttr(org.row_id, 2, "Сегмент файла", "молоко")],
+    )
+    conn.commit()
+    save_rows(conn, version_id, [org], [])
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) AS n FROM company_attr WHERE version_id=?", (version_id,)).fetchone()["n"] == 2
+    assert conn.execute("SELECT COUNT(*) AS n FROM metric_def WHERE version_id=?", (version_id,)).fetchone()["n"] == 1
+    set_decision(conn, version_id, org.row_id, "ready", login="steward")
+    publish(conn, version_id, "steward")
+    assert conn.execute("SELECT COUNT(*) AS n FROM company_attr WHERE version_id=?", (version_id,)).fetchone()["n"] == 2
+    assert conn.execute("SELECT COUNT(*) AS n FROM metric_def WHERE version_id=?", (version_id,)).fetchone()["n"] == 1
+    stored, _cells = load_orgs(conn, version_id)
+    apply_sample_flags(stored, load_company_attrs(conn, version_id))
+    assert stored[0].in_sample is True
+    assert load_company_attrs(conn, version_id)[1].title == "Сегмент файла"
+    assert load_metric_defs(conn, version_id)[0].code == "revenue"
+    save_rows(conn, version_id, stored, [], [], [])
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) AS n FROM company_attr WHERE version_id=?", (version_id,)).fetchone()["n"] == 0
 
 
 def test_forbidden_person_column_rejects_the_file(tmp_path: Path):

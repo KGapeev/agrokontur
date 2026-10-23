@@ -9,9 +9,12 @@ from pathlib import Path
 from agrokontur.config import data_dir, tile_port
 
 
+TILE_NAME = "russia.pmtiles"
+
+
 def _file_for(url_path: str, root: Path) -> Path | None:
     name = url_path.split("?", 1)[0].rstrip("/").split("/")[-1]
-    if not name or name in {".", ".."}:
+    if name != TILE_NAME:
         return None
     candidate = (root / name).resolve()
     if root.resolve() not in candidate.parents and candidate != root.resolve():
@@ -33,17 +36,21 @@ def make_handler(root: Path):
             status = 200
             header = self.headers.get("Range")
             if header and header.startswith("bytes="):
-                chunk = header.split("=", 1)[1].split(",")[0].strip()
-                left, _, right = chunk.partition("-")
-                if left:
-                    start = int(left)
-                if right:
-                    end = int(right)
-                elif not left and right:
-                    start = max(size - int(right), 0)
-                    end = size - 1
-                start = max(0, start)
-                end = min(end, size - 1)
+                try:
+                    chunk = header.split("=", 1)[1].split(",")[0].strip()
+                    left, _, right = chunk.partition("-")
+                    if left:
+                        start = int(left)
+                    if right:
+                        end = int(right)
+                    elif not left and right:
+                        start = max(size - int(right), 0)
+                        end = size - 1
+                    start = max(0, start)
+                    end = min(end, size - 1)
+                except ValueError:
+                    self.send_error(400)
+                    return
                 status = 206
             length = max(0, end - start + 1)
             self.send_response(status)
@@ -88,7 +95,7 @@ def make_handler(root: Path):
 def serve(port: int | None = None, root: Path | None = None) -> ThreadingHTTPServer:
     directory = root or data_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    server = ThreadingHTTPServer(("0.0.0.0", port if port is not None else tile_port()), make_handler(directory))
+    server = ThreadingHTTPServer(("127.0.0.1", port if port is not None else tile_port()), make_handler(directory))
     return server
 
 

@@ -2,8 +2,7 @@
 headless = true
 address = "0.0.0.0"
 port = 8741
-enableCORS = false
-enableXsrfProtection = false
+maxUploadSize = 50
 
 [browser]
 gatherUsageStats = false
@@ -15,3 +14,9 @@ backgroundColor = "#F6F7F4"
 secondaryBackgroundColor = "#FFFFFF"
 textColor = "#4D5759"
 font = "sans serif"
+baseRadius = "0.75rem"
+borderColor = "#E4E4E4"
+dataframeBorderColor = "#E4E4E4"
+dataframeHeaderBackgroundColor = "#F6F7F4"
+baseFontSize = 15
+headingFontWeights = [700, 700, 700, 700, 700, 700]

@@ -49,6 +49,8 @@ def company_filter_active(filters: Filters) -> bool:
             filters.profit_filled,
             filters.headcount_min is not None,
             filters.headcount_max is not None,
+            bool(filters.activities),
+            bool(filters.point_marks),
         )
     )
 
@@ -118,6 +120,14 @@ def populations(
             return False
         if org.type != "company":
             return True
+        if active.sample_only and not org.in_sample:
+            return False
+        if active.activities and org.okved not in active.activities:
+            return False
+        if active.point_marks:
+            mark = "нет координат" if org.lat is None else "есть координаты"
+            if mark not in active.point_marks:
+                return False
         if not row_passes_indicator(org, revenue, active.revenue_min, active.revenue_max):
             return False
         if not row_passes_indicator(

@@ -11,7 +11,6 @@ data/samples
 data/russia.pmtiles
 data/contours/source
 data/raw/*.docx
-data/raw/СПАРК_Выборка_компаний_20261013_2312.xlsx
 .git
 *.md
 tests

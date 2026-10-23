@@ -1,4 +1,4 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -23,10 +23,16 @@ COPY src ./src
 # В образ он попадает сжатым и распаковывается уже внутри.
 RUN python -c "import gzip, pathlib; root=pathlib.Path('/app/src/agrokontur/ui/map_component/frontend'); blob=gzip.decompress((root/'maplibre-gl.js.gz').read_bytes()); target=root/'maplibre-gl.js'; target.write_bytes(blob); (root/'maplibre-gl.js.gz').unlink(); assert len(blob)>900_000, len(blob)"
 COPY data/contours/territories.gpkg data/contours/districts.csv data/contours/subject_district.csv data/contours/settlements.csv data/contours/
-COPY data/raw/agrarnye_vuzy_i_ssuzy.xlsx data/raw/spark_kompanii_koordinaty.xlsx data/raw/
+# Все xlsx из data/raw. Имя файла выборки не зашито: его ищет код по слову «выборк» или по AGRO_SAMPLE_FILE.
+COPY data/raw/*.xlsx data/raw/
 COPY .streamlit ./.streamlit
 
-RUN mkdir -p /var/lib/agrokontur
+RUN useradd --uid 10001 --create-home --home-dir /home/app app \
+    && mkdir -p /var/lib/agrokontur \
+    && chown -R app:app /var/lib/agrokontur /home/app /app
+
+ENV HOME=/home/app
+USER app
 
 EXPOSE 8741
 

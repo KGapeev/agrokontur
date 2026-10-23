@@ -16,6 +16,8 @@ DEFAULTS = {
     "profit_filled": False,
     "head_min": "",
     "head_max": "",
+    # Выключено, пока версия не покажет метку «Выборка». Экран включает переключатель только тогда.
+    "sample_only": False,
     "kinds": [],
     "founders": [],
     "ownerships": [],

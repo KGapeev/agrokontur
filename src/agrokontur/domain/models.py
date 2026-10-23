@@ -36,6 +36,25 @@ class Org:
     precision: str = ""
     coord_source: str = ""
     exclude_reason: str = ""
+    # Членство в свежей выборке СПАРК. В таблицу org не пишется: его поднимают из company_attr.
+    in_sample: bool = False
+
+
+@dataclass(frozen=True)
+class MetricDef:
+    code: str
+    title_ru: str
+    unit: str
+    additive: bool
+    ord: int
+
+
+@dataclass(frozen=True)
+class CompanyAttr:
+    row_id: str
+    ord: int
+    title: str
+    value: str
 
 
 @dataclass(frozen=True)
@@ -60,6 +79,10 @@ class Filters:
     profit_filled: bool = False
     headcount_min: float | None = None
     headcount_max: float | None = None
+    # Пустое множество не отсекает. sample_only по умолчанию выключен, чтобы учебный срез не опустел.
+    sample_only: bool = False
+    activities: set[str] = field(default_factory=set)
+    point_marks: set[str] = field(default_factory=set)
     kinds: set[str] = field(default_factory=set)
     founders: set[str] = field(default_factory=set)
     ownerships: set[str] = field(default_factory=set)

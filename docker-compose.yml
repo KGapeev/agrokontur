@@ -5,20 +5,30 @@ services:
     build: .
     image: agrokontur:local
     ports:
-      - "8741:8741"
+      - "127.0.0.1:8741:8741"
     environment:
+      HOME: /home/app
       AGRO_PORT: "8741"
       AGRO_GEOCODER: "off"
       AGRO_SEED_FIXTURE: "1"
       AGRO_DATA_DIR: /var/lib/agrokontur
       AGRO_BOOTSTRAP_LOGIN: ${AGRO_BOOTSTRAP_LOGIN:-admin}
-      AGRO_BOOTSTRAP_PASSWORD: ${AGRO_BOOTSTRAP_PASSWORD:-Kontur-admin-8741}
+      AGRO_BOOTSTRAP_PASSWORD: ${AGRO_BOOTSTRAP_PASSWORD:-}
       AGRO_DEMO_ANALYST_LOGIN: ${AGRO_DEMO_ANALYST_LOGIN:-analyst}
-      AGRO_DEMO_ANALYST_PASSWORD: ${AGRO_DEMO_ANALYST_PASSWORD:-Analitik-210}
+      AGRO_DEMO_ANALYST_PASSWORD: ${AGRO_DEMO_ANALYST_PASSWORD:-}
       AGRO_DEMO_STEWARD_LOGIN: ${AGRO_DEMO_STEWARD_LOGIN:-steward}
-      AGRO_DEMO_STEWARD_PASSWORD: ${AGRO_DEMO_STEWARD_PASSWORD:-Rasporyaditel-55}
+      AGRO_DEMO_STEWARD_PASSWORD: ${AGRO_DEMO_STEWARD_PASSWORD:-}
     volumes:
       - agrokontur-data:/var/lib/agrokontur
+    read_only: true
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=1777
+      - /home/app:uid=10001,gid=10001,mode=700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    user: "10001:10001"
     restart: unless-stopped
 
 volumes:

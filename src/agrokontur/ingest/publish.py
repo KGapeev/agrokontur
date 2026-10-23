@@ -10,7 +10,7 @@ from agrokontur.domain.models import MoneyCell, Org
 from agrokontur.domain.status import choose_status
 from agrokontur.domain.territory import point_in_row_contour
 from agrokontur.journal.log import write_event
-from agrokontur.storage.db import load_orgs, save_rows
+from agrokontur.storage.db import load_company_attrs, load_metric_defs, load_orgs, save_rows
 
 # Центр города этой командой не подставляется: координата появляется только если она уже была.
 CITY_CENTER = None
@@ -149,12 +149,14 @@ def publish(
     if row is None or row["state"] != "draft":
         raise PublishError("публиковать можно только черновик")
     orgs, financials = load_orgs(conn, version_id)
+    metrics = load_metric_defs(conn, version_id)
+    attrs = load_company_attrs(conn, version_id)
     pending = _apply_decisions(orgs, decisions_of(conn, version_id))
     if pending:
         raise PublishError("публикация недоступна: есть строки без решения", pending)
     try:
         conn.execute("BEGIN")
-        save_rows(conn, version_id, orgs, financials)
+        save_rows(conn, version_id, orgs, financials, metrics, attrs)
         published_at = datetime.now(timezone.utc).isoformat()
         conn.execute(
             "UPDATE version SET state='published', published_at=?, is_current=0 WHERE id=?",
@@ -232,7 +234,7 @@ def delete_draft(conn: sqlite3.Connection, version_id: int) -> None:
         return
     if row["state"] != "draft":
         raise PublishError("опубликованную версию удалять нельзя")
-    for table in ("org", "financial", "coordinate", "queue_decision", "org_issue"):
+    for table in ("org", "financial", "coordinate", "queue_decision", "org_issue", "metric_def", "company_attr"):
         conn.execute(f"DELETE FROM {table} WHERE version_id=?", (version_id,))
     conn.execute("DELETE FROM version WHERE id=?", (version_id,))
     conn.commit()
