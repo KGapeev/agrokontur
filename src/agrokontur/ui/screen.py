@@ -33,6 +33,7 @@ from agrokontur.ingest.publish import (
 from agrokontur.ingest.reader import LoadOptions, read_table
 from agrokontur.journal.log import write_event
 from agrokontur.storage.db import apply_sample_flags, current_version, load_company_attrs, load_orgs, save_rows
+from agrokontur.ui.charts import render_yearly_charts
 from agrokontur.ui.map_component import agrokontur_map
 from agrokontur.ui.state import DEFAULTS, apply_marker
 from agrokontur.ui.view import (
@@ -393,7 +394,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     with right:
         _draw_map(view)
     _org_dialog_if_selected(view, orgs, financials, attrs)
-    _metrics(view)
+    _metrics(view, financials)
     _signals(view)
     _tables(view, financials, attrs)
     _exports(conn, user, meta, view, financials)
@@ -586,7 +587,7 @@ def _org_dialog_if_selected(view, orgs, financials, attrs) -> None:
     _org_dialog(card)
 
 
-def _metrics(view) -> None:
+def _metrics(view, financials) -> None:
     header = view.header
     cards = [
         _card("СУЗы", str(header.suz_map), f"на карте · в реестре {header.suz_registry}", "green"),
@@ -604,6 +605,7 @@ def _metrics(view) -> None:
         cards.append(_money_card("Численность", header.headcount, "", sites, millions=False))
     st.markdown('<div class="ak-grid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
     _company_chart(view)
+    render_yearly_charts(view.pops.registry, financials, show_revenue=view.header.show_revenue, show_profit=view.header.show_profit, show_headcount=view.header.show_headcount)
 
 
 def _company_chart(view) -> None:

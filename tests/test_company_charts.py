@@ -7,8 +7,9 @@ from pathlib import Path
 from agrokontur.domain.fixture import example_financials, example_orgs
 from agrokontur.domain.indicators import series
 from agrokontur.domain.metrics import Header, build_header
-from agrokontur.domain.models import Filters, Selection
+from agrokontur.domain.models import Filters, MoneyCell, Selection
 from agrokontur.domain.money import aggregate, format_millions
+from agrokontur.ui.charts import EMPTY_SLICE, bar_height, chart_codes, yearly_chart_figures
 from agrokontur.ui.view import build_slice, company_chart_bars
 
 
@@ -132,6 +133,53 @@ def test_company_chart_by_subject_sum_equals_registry():
     _title, bars = company_chart_bars(example_orgs(), None)
     companies = [org for org in example_orgs() if org.type == "company"]
     assert sum(count for _name, count in bars) == len(companies)
+
+
+def test_yearly_chart_follows_series_and_leaves_gaps_empty():
+    orgs = example_orgs()
+    built = yearly_chart_figures(orgs, example_financials())
+    assert isinstance(built, list)
+    titles = [title for title, _unit, _figure in built]
+    assert "Выручка" in titles
+    assert "Чистая прибыль (убыток)" in titles
+    revenue = next(figure for title, _unit, figure in built if title == "Выручка")
+    assert revenue.data[0].marker.color == "#5858F8"
+    assert list(revenue.data[0].y)[-1] == 170.0
+    lone = next(org for org in orgs if org.row_id == "co-alpha")
+    gap_cells = [
+        MoneyCell(lone.inn, "revenue", 2023, 10_000_000),
+        MoneyCell(lone.inn, "revenue", 2025, 20_000_000),
+    ]
+    gap = yearly_chart_figures([lone], gap_cells)[0][2]
+    assert list(gap.data[0].x) == ["2023", "2024", "2025"]
+    assert list(gap.data[0].y)[1] is None
+    assert bar_height(None, "million") is None
+    assert bar_height(Decimal(0), "million") == 0.0
+    delta = next(org for org in orgs if org.row_id == "co-delta")
+    zero = yearly_chart_figures([delta], example_financials())
+    zero_bar = next(figure for title, _unit, figure in zero if title == "Выручка")
+    assert list(zero_bar.data[0].y) == [0.0]
+
+
+def test_yearly_chart_skips_hidden_profit_and_empty_slice():
+    codes = chart_codes(example_orgs(), example_financials(), show_profit=False)
+    assert "profit" not in codes
+    assert "revenue" in codes
+    hidden = yearly_chart_figures(example_orgs(), example_financials(), show_profit=False)
+    assert all(title != "Чистая прибыль (убыток)" for title, _unit, _figure in hidden)
+    assert yearly_chart_figures([], []) == EMPTY_SLICE
+    screen = Path("src/agrokontur/ui/screen.py").read_text(encoding="utf-8")
+    assert "render_yearly_charts" in screen
+
+
+def test_yearly_chart_colors_stay_in_palette():
+    allowed = {"#5858F8", "#9CD83C", "#5FC9E5", "#4D5759", "#E4E4E4", "#FFFFFF"}
+    built = yearly_chart_figures(example_orgs(), example_financials())
+    for _title, _unit, figure in built:
+        assert figure.data[0].marker.color in allowed
+        assert figure.layout.font.color in allowed
+        assert figure.layout.yaxis.gridcolor in allowed
+        assert figure.layout.paper_bgcolor in {"rgba(0,0,0,0)", "rgba(0, 0, 0, 0)"}
 
 
 def test_yearly_series_on_real_registry_matches_aggregate(real_company_bundle):
