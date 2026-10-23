@@ -26,7 +26,12 @@ COPY data/contours/territories.gpkg data/contours/districts.csv data/contours/su
 COPY data/raw/agrarnye_vuzy_i_ssuzy.xlsx data/raw/spark_kompanii_koordinaty.xlsx data/raw/СПАРК_Выборка_компаний_20261013_2312.xlsx data/raw/
 COPY .streamlit ./.streamlit
 
-RUN mkdir -p /var/lib/agrokontur
+RUN useradd --uid 10001 --create-home --home-dir /home/app app \
+    && mkdir -p /var/lib/agrokontur \
+    && chown -R app:app /var/lib/agrokontur /home/app /app
+
+ENV HOME=/home/app
+USER app
 
 EXPOSE 8741
 

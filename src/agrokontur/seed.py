@@ -7,7 +7,6 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-from agrokontur.auth.service import create_user
 from agrokontur.domain.fixture import SUBJECT, example_financials, example_orgs
 from agrokontur.geo.contours import catalog
 from agrokontur.ingest.publish import classify, create_draft, publish, set_decision
@@ -122,17 +121,16 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
 
 
 def ensure_demo_users(conn: sqlite3.Connection) -> None:
+    """Аналитик и распорядитель создаются один раз и больше не перезаписываются."""
+
+    from agrokontur.auth.service import _account_password, _ensure_account
+
     pairs = (
-        ("AGRO_DEMO_ANALYST_LOGIN", "AGRO_DEMO_ANALYST_PASSWORD", "analyst"),
-        ("AGRO_DEMO_STEWARD_LOGIN", "AGRO_DEMO_STEWARD_PASSWORD", "steward"),
+        ("AGRO_DEMO_ANALYST_LOGIN", "AGRO_DEMO_ANALYST_PASSWORD", "analyst", "analyst"),
+        ("AGRO_DEMO_STEWARD_LOGIN", "AGRO_DEMO_STEWARD_PASSWORD", "steward", "steward"),
     )
-    for login_key, password_key, role in pairs:
-        login = os.environ.get(login_key, "").strip()
-        password = os.environ.get(password_key, "")
-        if not login or not password:
-            continue
-        exists = conn.execute("SELECT 1 FROM app_user WHERE login=?", (login,)).fetchone()
-        if exists:
-            continue
-        create_user(conn, login, password, role)
+    for login_key, password_key, default_login, role in pairs:
+        login = os.environ.get(login_key, "").strip() or default_login
+        password, generated = _account_password(password_key)
+        _ensure_account(conn, login, password, role, generated)
     conn.commit()

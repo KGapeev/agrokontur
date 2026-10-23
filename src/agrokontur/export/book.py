@@ -25,8 +25,16 @@ def moscow_stamp(moment: datetime | None = None) -> str:
     return current.astimezone(MOSCOW).strftime("%Y%m%d")
 
 
+def _append(sheet, values) -> None:
+    """Строка, которая начинается с = + - @, в Excel стала бы формулой. Апостроф оставляет текст."""
+
+    sheet.append(
+        ["'" + value if isinstance(value, str) and value[:1] in "=+-@" else value for value in values]
+    )
+
+
 def _header_row(sheet, titles: list[str]) -> None:
-    sheet.append(titles)
+    _append(sheet, titles)
 
 
 def build_workbook(
@@ -69,7 +77,7 @@ def _education_sheet(sheet, title: str, rows: list[Org]) -> None:
     sheet.title = title
     _header_row(sheet, ["Наименование", "Субъект", "Населённый пункт", "Адрес", "Статус метки", "Головная или филиал"])
     for org in rows:
-        sheet.append(
+        _append(sheet, 
             [
                 org.name,
                 org.subject_name,
@@ -98,7 +106,7 @@ def _company_sheet(sheet, registry: list[Org], header: Header) -> None:
         "Численность",
     ]
     _header_row(sheet, titles)
-    sheet.append([NOTE])
+    _append(sheet, [NOTE])
     for org in registry:
         if org.type != "company":
             continue
@@ -112,7 +120,7 @@ def _company_sheet(sheet, registry: list[Org], header: Header) -> None:
             profit_value = None
         headcount_key = header.headcount.row_key.get(org.row_id)
         headcount_value = header.headcount.values.get(headcount_key) if headcount_key else None
-        sheet.append(
+        _append(sheet, 
             [
                 org.name,
                 org.inn or "",
@@ -138,7 +146,7 @@ def _territory_sheet(sheet, pops: Populations, header: Header) -> None:
         grouped.setdefault(org.subject_code, []).append(org)
     signal_codes = {item.subject_code for item in header.signal_list}
     for code, rows in sorted(grouped.items(), key=lambda item: item[1][0].subject_name):
-        sheet.append(
+        _append(sheet, 
             [
                 rows[0].subject_name,
                 sum(1 for org in rows if org.type == "suz"),
@@ -157,38 +165,38 @@ def _quality_sheet(sheet, rows: list[Org]) -> None:
     sheet.title = "Качество адресов"
     _header_row(sheet, ["Тип", "Наименование", "Адрес", "Статус", "Причина"])
     for org in rows:
-        sheet.append([org.type, org.name, org.address, label(org.status), org.exclude_reason])
+        _append(sheet, [org.type, org.name, org.address, label(org.status), org.exclude_reason])
 
 
 def _totals_sheet(sheet, header: Header, version_id: int, territory: str, login: str, formed_at: datetime | None) -> None:
     sheet.title = "Итоги"
     moment = formed_at or datetime.now(MOSCOW)
-    sheet.append(["Версия", version_id])
-    sheet.append(["Территория", territory])
-    sheet.append(["Дата формирования", moment.astimezone(MOSCOW).strftime("%d.%m.%Y")])
-    sheet.append(["Учётная запись", login])
-    sheet.append(["Сумма выручки, руб.", float(header.revenue.total) if header.revenue.total is not None else None])
-    sheet.append(["Медиана выручки, руб.", float(header.revenue.median) if header.revenue.median is not None else None])
-    sheet.append(["N", header.revenue.n])
-    sheet.append(["B", header.revenue.b])
-    sheet.append(["K", header.revenue.k])
-    sheet.append(["Подпись", header.revenue.caption])
-    sheet.append(["Показ суммы", header.revenue.total_text])
-    sheet.append(["Показ медианы", header.revenue.median_text])
-    sheet.append(["Площадок на одну образовательную организацию", header.ratio_text])
-    sheet.append(["Доля на карте", header.share_text])
+    _append(sheet, ["Версия", version_id])
+    _append(sheet, ["Территория", territory])
+    _append(sheet, ["Дата формирования", moment.astimezone(MOSCOW).strftime("%d.%m.%Y")])
+    _append(sheet, ["Учётная запись", login])
+    _append(sheet, ["Сумма выручки, руб.", float(header.revenue.total) if header.revenue.total is not None else None])
+    _append(sheet, ["Медиана выручки, руб.", float(header.revenue.median) if header.revenue.median is not None else None])
+    _append(sheet, ["N", header.revenue.n])
+    _append(sheet, ["B", header.revenue.b])
+    _append(sheet, ["K", header.revenue.k])
+    _append(sheet, ["Подпись", header.revenue.caption])
+    _append(sheet, ["Показ суммы", header.revenue.total_text])
+    _append(sheet, ["Показ медианы", header.revenue.median_text])
+    _append(sheet, ["Площадок на одну образовательную организацию", header.ratio_text])
+    _append(sheet, ["Доля на карте", header.share_text])
 
 
 def _brief_sheet(sheet, pops, financials, year, header: Header, version_id: int, territory: str, login: str) -> None:
     sheet.title = "Справка"
-    sheet.append([f"Территория: {territory}"])
-    sheet.append([f"Версия: {version_id}"])
-    sheet.append([f"Справку сформировал: {login}"])
-    sheet.append([header.revenue.caption])
-    sheet.append(["Соседство в одном контуре не означает договора."])
+    _append(sheet, [f"Территория: {territory}"])
+    _append(sheet, [f"Версия: {version_id}"])
+    _append(sheet, [f"Справку сформировал: {login}"])
+    _append(sheet, [header.revenue.caption])
+    _append(sheet, ["Соседство в одном контуре не означает договора."])
     for signal in header.signal_list:
-        sheet.append([signal.text])
+        _append(sheet, [signal.text])
     for org, how in top_companies(pops.registry, financials, year):
-        sheet.append([org.name, how])
+        _append(sheet, [org.name, how])
     if any(value == PART_REPEAT for value in header.revenue.participation.values()):
-        sheet.append([NOTE])
+        _append(sheet, [NOTE])

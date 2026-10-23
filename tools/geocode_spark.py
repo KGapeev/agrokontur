@@ -22,9 +22,10 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = Path(r"D:\СПАРК_Выборка_компаний_20261022_2149.xlsx")
+SOURCE = ROOT / "data" / "raw" / "СПАРК_Выборка_компаний_20261013_2312.xlsx"
 PREVIOUS = ROOT / "data" / "raw" / "spark_kompanii_koordinaty.xlsx"
-TARGET = ROOT / "data" / "raw" / "spark_kompanii_koordinaty.xlsx"
+PRIMARY = PREVIOUS
+TARGET = ROOT / "data" / "work" / "spark_geocode_output.xlsx"
 CACHE = ROOT / "data" / "contours" / "source" / "geocode_cache.json"
 ENDPOINT = "https://photon.komoot.io/api/"
 USER_AGENT = "AgroKontur-data-prep/1.0 (local agricultural registry)"
@@ -160,6 +161,8 @@ def _previous() -> dict[str, str]:
 
 
 def main() -> None:
+    if TARGET.resolve() == PRIMARY.resolve():
+        raise SystemExit("Отказ: основной файл с координатами не перезаписывается.")
     known_only = "--known-only" in sys.argv
     frame = pd.read_excel(SOURCE, dtype=str, header=3, sheet_name="report")
     blocked = [name for name in frame.columns if "руковод" in _fold(name) or "директор" in _fold(name)]

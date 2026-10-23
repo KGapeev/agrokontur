@@ -30,7 +30,7 @@ from agrokontur.ingest.publish import (
     rollback,
     set_decision,
 )
-from agrokontur.ingest.reader import LoadOptions, read_table
+from agrokontur.ingest.reader import LoadOptions, read_frame, read_table, save_upload
 from agrokontur.journal.log import write_event
 from agrokontur.storage.db import apply_sample_flags, current_version, load_company_attrs, load_orgs, save_rows
 from agrokontur.ui.charts import render_yearly_charts
@@ -823,9 +823,20 @@ def _upload(conn: sqlite3.Connection, user) -> None:
     if suffix not in {".xlsx", ".csv"}:
         st.error("Принимаются xlsx и csv в UTF-8.")
         return
-    target = data_dir() / "uploads" / Path(uploaded.name).name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(uploaded.getvalue())
+    token = f"{uploaded.file_id}:{uploaded.size}"
+    if st.session_state.get("upload_token") != token:
+        previous = st.session_state.get("upload_path")
+        if previous:
+            Path(previous).unlink(missing_ok=True)
+        try:
+            target = save_upload(data_dir() / "uploads", suffix, uploaded.getvalue())
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        st.session_state.upload_token = token
+        st.session_state.upload_path = str(target)
+        st.session_state.load = None
+    target = Path(st.session_state.upload_path)
     columns = _columns(target)
     mapped = {}
     choices = ["—"] + columns
@@ -872,6 +883,10 @@ def _upload(conn: sqlite3.Connection, user) -> None:
         )
         save_rows(conn, version_id, result.orgs, result.financials)
         conn.commit()
+        stored = st.session_state.pop("upload_path", "")
+        if stored:
+            Path(stored).unlink(missing_ok=True)
+        st.session_state.upload_token = ""
         st.session_state.draft_id = version_id
         st.session_state.load = None
         if notes:
@@ -883,7 +898,7 @@ def _upload(conn: sqlite3.Connection, user) -> None:
 
 
 def _columns(path: Path) -> list[str]:
-    frame = pd.read_csv(path, nrows=0) if path.suffix.lower() == ".csv" else pd.read_excel(path, nrows=0)
+    frame = read_frame(path, nrows=0)
     return [str(column).strip() for column in frame.columns]
 
 

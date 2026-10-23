@@ -2,8 +2,7 @@
 headless = true
 address = "0.0.0.0"
 port = 8741
-enableCORS = false
-enableXsrfProtection = false
+maxUploadSize = 50
 
 [browser]
 gatherUsageStats = false

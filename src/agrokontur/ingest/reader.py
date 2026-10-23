@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,6 +13,9 @@ from agrokontur.domain.models import MoneyCell, Org
 from agrokontur.domain.textnorm import fold
 
 FORBIDDEN = ("руковод", "директор", "паспорт", "личная почта", "личный телефон")
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UNCOMPRESSED = 200 * 1024 * 1024
+MAX_ROWS = 100_000
 TYPE_ALIASES = {
     "суз": "suz",
     "ссуз": "suz",
@@ -83,10 +88,46 @@ def _digits(value: str) -> str:
     return identifier_digits(value)
 
 
+def declared_size(path: Path) -> int:
+    """Для xlsx — сумма размеров в zip, чтобы отсечь архив с раздутым содержимым."""
+
+    if path.suffix.lower() == ".xlsx" and zipfile.is_zipfile(path):
+        total = 0
+        with zipfile.ZipFile(path) as archive:
+            for info in archive.infolist():
+                total += info.file_size
+        return total
+    return path.stat().st_size
+
+
+def save_upload(directory: Path, suffix: str, payload: bytes) -> Path:
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise ValueError("файл больше 50 МБ")
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{uuid.uuid4().hex}{suffix}"
+    target.write_bytes(payload)
+    return target
+
+
+def read_frame(path: Path, *, nrows: int | None = None) -> pd.DataFrame:
+    if path.suffix.lower() == ".csv":
+        return pd.read_csv(path, dtype=str, encoding="utf-8", on_bad_lines="error", nrows=nrows)
+    return pd.read_excel(path, dtype=str, nrows=nrows)
+
+
 def read_table(path: Path, options: LoadOptions) -> LoadResult:
     if options.unit not in {"rub", "thousand"}:
         return LoadResult(False, reason="иная валюта или единица не принимается")
-    frame = pd.read_csv(path, dtype=str) if path.suffix.lower() == ".csv" else pd.read_excel(path, dtype=str)
+    if declared_size(path) > MAX_UNCOMPRESSED:
+        return LoadResult(False, reason="файл больше 200 МБ в распакованном виде")
+    try:
+        frame = read_frame(path)
+    except UnicodeDecodeError:
+        return LoadResult(False, reason="csv принимается только в UTF-8")
+    except pd.errors.ParserError:
+        return LoadResult(False, reason="csv не разобран: лишние или недостающие поля")
+    if len(frame) > MAX_ROWS:
+        return LoadResult(False, reason=f"в файле больше {MAX_ROWS} строк")
     frame.columns = [str(column).strip() for column in frame.columns]
     blocked = _forbidden(list(frame.columns))
     if blocked:

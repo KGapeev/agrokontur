@@ -103,6 +103,11 @@ CREATE TABLE IF NOT EXISTS journal (
     row_id TEXT,
     result TEXT
 );
+CREATE TABLE IF NOT EXISTS auth_guard (
+    login TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
 CREATE TABLE IF NOT EXISTS setting (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
