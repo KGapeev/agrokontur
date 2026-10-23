@@ -1,4 +1,4 @@
-"""Прежний файл СПАРК — источник строк. Новый файл — выборка по ОГРН.
+"""Состав компаний — файл выборки. Прежний файл обогащает строки по ОГРН.
 
 Столбец «Руководство» в выборке пропускается и файл из-за него не отклоняется.
 Координаты и ИНН из выборки не выдумываются: у компании без пары их нет.
@@ -169,6 +169,8 @@ def sample_path_near(companies: Path) -> Path | None:
 
 
 def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]]) -> CompanyBundle:
+    """Состав компаний — только выборка. Прежний файл обогащает ИНН, координаты и показатели по ОГРН."""
+
     frame = _read_primary(companies)
     sample_path = sample_path_near(companies)
     sample, dropped = _read_sample(sample_path) if sample_path is not None else (None, [])
@@ -178,30 +180,65 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
     discovered: dict[str, IndicatorSpec] = {item.code: item for item in INDICATORS}
     unknown_notes: set[str] = set()
     used_ids: set[str] = set()
-    seen: set[tuple[str, str, str]] = set()
     values: dict[tuple[str, str, int], set[Decimal]] = {}
-    old_ogrns: set[str] = set()
+    old_by_ogrn = _old_by_ogrn(frame)
+    if sample is None:
+        bundle.notes.insert(0, "Файла выборки рядом нет: компании в версию не входят.")
+        bundle.metrics = _metric_defs(discovered, set())
+        return bundle
 
-    for index, row in frame.iterrows():
+    from agrokontur.ingest.registry_files import _city
+
+    sheet_rows = len(sample)
+    empty = 0
+    no_ogrn = 0
+    bad_len = 0
+    duplicate = 0
+    no_address = 0
+    no_name = 0
+    seen_sample: set[str] = set()
+    seen_pair: set[tuple[str, str]] = set()
+    for index, row in sample.iterrows():
         name = _text(row.get("Наименование"))
         address = _text(row.get("Адрес (место нахождения)"))
         ogrn = identifier_digits(row.get("Регистрационный номер"))
-        join = ogrn if len(ogrn) in _OGRN_LEN else ""
-        row_label = f"co-{index + 1}"
-        if not name or not address:
-            bundle.notes.append(f"{row_label}: нет наименования или адреса")
+        if not name and not ogrn:
+            empty += 1
             continue
-        if ogrn and not join:
-            bundle.notes.append(f"{name}: ОГРН из {len(ogrn)} цифр не сопоставляется")
-        key = (join, fold(address), "company")
-        if join and key in seen:
-            bundle.notes.append(f"{name}: дубликат ОГРН, адреса и типа, в версию не вошла")
+        label = name or f"строка выборки {int(index) + 1}"
+        if not ogrn:
+            no_ogrn += 1
+            bundle.sample_skipped += 1
+            bundle.notes.append(f"{label}: нет ОГРН, строка не вошла в реестр")
             continue
-        if join:
-            seen.add(key)
-            old_ogrns.add(join)
-        inn = _inn(row.get("Код налогоплательщика"))
-        row_id = _row_id(join or ogrn, used_ids)
+        if len(ogrn) not in _OGRN_LEN:
+            bad_len += 1
+            bundle.sample_skipped += 1
+            bundle.notes.append(f"{label}: ОГРН из {len(ogrn)} цифр не сопоставляется")
+            continue
+        pair = (ogrn, fold(address))
+        if ogrn in seen_sample:
+            duplicate += 1
+            bundle.sample_skipped += 1
+            if pair in seen_pair:
+                bundle.notes.append(f"{label}: повтор ОГРН и адреса, учтён один раз")
+            else:
+                bundle.notes.append(f"{label}: повтор ОГРН в выборке, учтён один раз")
+            continue
+        seen_sample.add(ogrn)
+        seen_pair.add(pair)
+        if not address:
+            no_address += 1
+            bundle.sample_skipped += 1
+            bundle.notes.append(f"{label}: нет адреса, в версию не вошла")
+            continue
+        if not name:
+            no_name += 1
+            bundle.sample_skipped += 1
+            bundle.notes.append(f"{label}: нет наименования, в версию не вошла")
+            continue
+        old_rows = old_by_ogrn.get(ogrn, [])
+        row_id = _row_id(ogrn, used_ids)
         org = Org(
             row_id=row_id,
             type="company",
@@ -209,66 +246,90 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
             short_name=_text(row.get("Краткое наименование")),
             address=address,
             status="no_building",
-            subject_name="",
-            inn=inn,
             ogrn=ogrn,
-            phone=_text(row.get("Телефон")),
-            website=_text(row.get("Сайт в сети Интернет")),
             okved=_text(row.get("Вид деятельности/отрасль")),
             segment="не классифицировано",
-            accepted_without_inn=not inn,
+            in_sample=True,
         )
-        _place(org, row.get("Координаты"), book, aliases)
-        money_key = inn or row_id
-        _take_numbers(row, money_key, org.name, bundle, discovered, unknown_notes, values, join)
-        _take_capital(row, money_key, bundle, values, join)
-        bundle.orgs.append(org)
-        _attrs_from_row(bundle, org, row, source="прежний файл компаний")
-
-    sample_ogrns: set[str] = set()
-    seen_sample: set[str] = set()
-    if sample is not None:
-        for index, row in sample.iterrows():
-            name = _text(row.get("Наименование"))
-            ogrn = identifier_digits(row.get("Регистрационный номер"))
-            if not name and not ogrn:
-                continue
-            label = name or f"строка выборки {int(index) + 1}"
-            if not ogrn:
-                bundle.notes.append(f"{label}: нет ОГРН, строка не сопоставлена")
-                bundle.sample_skipped += 1
-                continue
-            if len(ogrn) not in _OGRN_LEN:
-                bundle.notes.append(f"{label}: ОГРН из {len(ogrn)} цифр не сопоставляется")
-                bundle.sample_skipped += 1
-                continue
-            if ogrn in seen_sample:
-                bundle.notes.append(f"{label}: повтор ОГРН в выборке, учтён один раз")
-                bundle.sample_skipped += 1
-                continue
-            seen_sample.add(ogrn)
-            sample_ogrns.add(ogrn)
-            if ogrn in old_ogrns:
-                bundle.sample_matched += 1
-                _compare_2025(label, ogrn, row, values, bundle.notes)
-                continue
-            before = len(bundle.orgs)
-            _orphan(row, name, ogrn, book, aliases, used_ids, bundle, discovered, unknown_notes)
-            if len(bundle.orgs) > before:
-                bundle.sample_only += 1
-            else:
-                bundle.sample_skipped += 1
-    from agrokontur.ingest.registry_files import _city
-
-    for org in bundle.orgs:
-        org.in_sample = bool(sample_ogrns) and org.ogrn in sample_ogrns
+        _place(org, None, book, aliases)
+        if old_rows:
+            _enrich(org, old_rows)
+            money_key = org.inn or row_id
+            for old in old_rows:
+                _take_numbers(old, money_key, org.name, bundle, discovered, unknown_notes, values, ogrn)
+                _take_capital(old, money_key, bundle, values, ogrn)
+            _compare_2025(label, ogrn, row, values, bundle.notes)
+            bundle.sample_matched += 1
+            source = "выборка, показатели и координаты из прежнего файла"
+        else:
+            org.accepted_without_inn = True
+            _take_numbers(row, row_id, name, bundle, discovered, unknown_notes, {}, ogrn)
+            _take_capital(row, row_id, bundle, {}, ogrn)
+            bundle.sample_only += 1
+            bundle.notes.append(
+                f"{name}: ОГРН {ogrn} нет в прежнем файле, взяты только показатели 2025 года, без ИНН и без координат"
+            )
+            source = "выборка 2025, пары в прежнем файле нет"
         if not org.settlement:
             org.settlement = _city(org.address)
+        bundle.orgs.append(org)
+        _attrs_from_row(bundle, org, row, source=source, skip_capital=bool(old_rows))
         _flag(bundle, org)
-    if sample is None:
-        bundle.notes.append("Файла выборки рядом нет: метка выборки ни у кого не стоит.")
+    no_coords = sum(1 for org in bundle.orgs if org.lat is None or org.lon is None)
+    outside = len(set(old_by_ogrn) - seen_sample)
+    considered = sheet_rows - empty
+    bundle.notes.insert(
+        0,
+        (
+            f"Выборка: в листе {sheet_rows} строк, пустых {empty}, к разбору {considered}. "
+            f"Принято {len(bundle.orgs)}. "
+            f"Отброшено: нет ОГРН {no_ogrn}, ОГРН неверной длины {bad_len}, "
+            f"повтор ОГРН {duplicate}, нет адреса {no_address}, нет наименования {no_name}. "
+            f"Среди принятых без координат {no_coords}. "
+            f"Обогащены из прежнего файла {bundle.sample_matched}, только из выборки {bundle.sample_only}. "
+            f"В прежнем файле вне выборки {outside} компаний, в реестр не вошли."
+        ),
+    )
     bundle.metrics = _metric_defs(discovered, {cell.indicator for cell in bundle.cells})
     return bundle
+
+
+def _old_by_ogrn(frame: pd.DataFrame) -> dict[str, list[pd.Series]]:
+    """Строки прежнего файла по ОГРН. Повтор того же адреса не удваивает показатели."""
+
+    grouped: dict[str, list[pd.Series]] = {}
+    seen: set[tuple[str, str]] = set()
+    for _index, row in frame.iterrows():
+        name = _text(row.get("Наименование"))
+        address = _text(row.get("Адрес (место нахождения)"))
+        ogrn = identifier_digits(row.get("Регистрационный номер"))
+        if not name or not address or len(ogrn) not in _OGRN_LEN:
+            continue
+        key = (ogrn, fold(address))
+        if key in seen:
+            continue
+        seen.add(key)
+        grouped.setdefault(ogrn, []).append(row)
+    return grouped
+
+
+def _enrich(org: Org, rows: list[pd.Series]) -> None:
+    """ИНН, телефон, сайт и координаты с той же ОГРН. Адрес и имя остаются из выборки."""
+
+    for row in rows:
+        if org.inn is None:
+            org.inn = _inn(row.get("Код налогоплательщика"))
+        if not org.phone:
+            org.phone = _text(row.get("Телефон"))
+        if not org.website:
+            org.website = _text(row.get("Сайт в сети Интернет"))
+        if org.lat is None:
+            pair = parse_coordinate_pair(row.get("Координаты"))
+            if pair is not None:
+                org.lat, org.lon = pair
+                org.precision = "building"
+                org.coord_source = "file_verified"
+    org.accepted_without_inn = not org.inn
 
 
 def _read_primary(path: Path) -> pd.DataFrame:
@@ -287,48 +348,6 @@ def _read_sample(path: Path) -> tuple[pd.DataFrame, list[str]]:
     if blocked:
         frame = frame.drop(columns=blocked)
     return frame, blocked
-
-
-def _orphan(
-    row: pd.Series,
-    name: str,
-    ogrn: str,
-    book: Catalog,
-    aliases: list[tuple[str, str]],
-    used_ids: set[str],
-    bundle: CompanyBundle,
-    discovered: dict[str, IndicatorSpec],
-    unknown_notes: set[str],
-) -> None:
-    address = _text(row.get("Адрес (место нахождения)"))
-    if not address:
-        bundle.notes.append(f"{name}: нет в прежнем файле и нет адреса, в версию не вошла")
-        return
-    row_id = _row_id(ogrn, used_ids)
-    org = Org(
-        row_id=row_id,
-        type="company",
-        name=name,
-        short_name=_text(row.get("Краткое наименование")),
-        address=address,
-        status="no_building",
-        ogrn=ogrn,
-        okved=_text(row.get("Вид деятельности/отрасль")),
-        segment="не классифицировано",
-        accepted_without_inn=True,
-        in_sample=True,
-    )
-    subject = resolve_subject(address, book, aliases)
-    if subject is not None:
-        org.subject_name = subject.name
-        org.subject_code = subject.code
-    bundle.notes.append(
-        f"{name}: ОГРН {ogrn} нет в прежнем файле, взяты только показатели 2025 года, без ИНН и без координат"
-    )
-    _take_numbers(row, row_id, name, bundle, discovered, unknown_notes, {}, ogrn)
-    _take_capital(row, row_id, bundle, {}, ogrn)
-    bundle.orgs.append(org)
-    _attrs_from_row(bundle, org, row, source="выборка 2025, пары в прежнем файле нет")
 
 
 def _compare_2025(name: str, ogrn: str, row: pd.Series, values: dict, notes: list[str]) -> None:
@@ -455,12 +474,21 @@ def _metric_defs(discovered: dict[str, IndicatorSpec], used: set[str]) -> list[M
     ]
 
 
-def _attrs_from_row(bundle: CompanyBundle, org: Org, row: pd.Series, source: str) -> None:
+def _attrs_from_row(
+    bundle: CompanyBundle,
+    org: Org,
+    row: pd.Series,
+    source: str,
+    *,
+    skip_capital: bool = False,
+) -> None:
     order = 0
     seen: set[str] = set()
     for column in row.index:
         title = str(column).strip()
         if not title or title in seen or parse_wide_column(title) is not None or blocked_column(title):
+            continue
+        if skip_capital and title.startswith("Уставный капитал"):
             continue
         seen.add(title)
         text = _attr_text(row.get(column))

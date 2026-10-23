@@ -1,5 +1,6 @@
 """Пункт 1 приёмки: основной файл, выборка, деньги и вузы. Без сети."""
 
+import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +23,7 @@ from agrokontur.ingest.registry_files import (
 )
 from agrokontur.ingest.spark import _compare_2025, blocked_column, identifier_digits, parse_number, sample_path_near
 from agrokontur.seed import _stamp, seed_real_registry
-from agrokontur.storage.db import connect, init_db, load_company_attrs
+from agrokontur.storage.db import apply_sample_flags, connect, init_db, load_company_attrs, load_orgs
 from agrokontur.ui.view import build_slice
 from tests.support_sheets import SAMPLE_FILE, load_pair, write_sheet
 
@@ -78,7 +79,7 @@ def test_millions_to_rubles():
     assert parse_number("1,5") == Decimal("1.5")
 
 
-def test_main_file_stays_primary_source(real_company_bundle):
+def test_sample_is_the_only_company_source(real_company_bundle):
     paths = registry_paths()
     assert paths is not None
     assert paths[1].name == COMPANY_FILE
@@ -88,9 +89,21 @@ def test_main_file_stays_primary_source(real_company_bundle):
     assert "20261013_2312" not in Path("src/agrokontur/ingest/spark.py").read_text(encoding="utf-8")
     years = {cell.year for cell in real_company_bundle.cells}
     assert {2021, 2022, 2023, 2024, 2025} <= years
-    matched = [org for org in real_company_bundle.orgs if org.in_sample and org.inn]
+    assert real_company_bundle.orgs
+    assert all(org.in_sample for org in real_company_bundle.orgs)
+    matched = [org for org in real_company_bundle.orgs if org.inn]
     assert matched
     assert any(org.lat is not None for org in matched)
+    protocol = next(note for note in real_company_bundle.notes if note.startswith("Выборка:"))
+    accepted = len(real_company_bundle.orgs)
+    without_coords = sum(1 for org in real_company_bundle.orgs if org.lat is None or org.lon is None)
+    assert "в листе 3415 строк, пустых 2, к разбору 3413" in protocol
+    assert f"Принято {accepted}" in protocol
+    assert accepted == 3413
+    assert without_coords == 16
+    assert f"Среди принятых без координат {without_coords}" in protocol
+    assert "Обогащены из прежнего файла 3400, только из выборки 13" in protocol
+    assert "В прежнем файле вне выборки 5919 компаний, в реестр не вошли" in protocol
 
 
 def test_sample_rows_all_accounted_for(real_company_bundle):
@@ -210,7 +223,7 @@ def test_same_inn_two_sites_conflict(tmp_path):
 def test_duplicate_ogrn_address_is_dropped_with_note(tmp_path):
     bundle = load_pair(tmp_path, [_company(), _company(**{"Наименование": "Копия"})])
     assert len(bundle.orgs) == 1
-    assert any("дубликат ОГРН, адреса и типа, в версию не вошла" in note for note in bundle.notes)
+    assert any("повтор ОГРН" in note for note in bundle.notes)
 
 
 def test_bad_inn_goes_to_accepted_without_inn(tmp_path):
@@ -367,7 +380,7 @@ def test_real_registry_thresholds_hold(real_company_bundle):
     assert all(org.lat is not None for org in sample_on_map)
 
 
-def test_seed_real_registry_publishes_with_sample_once(tmp_path):
+def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bundle):
     paths = registry_paths()
     if paths is None or sample_path_near(paths[1]) is None:
         pytest.skip("файлы реестра не лежат в data/raw")
@@ -385,6 +398,57 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path):
     attrs = load_company_attrs(conn, first)
     assert attrs
     assert any(item.title == "Выборка" and item.value == "да" for item in attrs)
+    orgs, cells = load_orgs(conn, first)
+    apply_sample_flags(orgs, attrs)
+    companies = [org for org in orgs if org.type == "company"]
+    assert len(companies) == len(real_company_bundle.orgs) == 3413
+    assert {org.ogrn for org in companies} == {org.ogrn for org in real_company_bundle.orgs}
+    sample_ids = {item.row_id for item in attrs if item.title == "Выборка" and item.value == "да"}
+    assert {org.row_id for org in companies} <= sample_ids
+    assert "Принято 3413" in note
+    view = build_slice(
+        orgs,
+        cells,
+        Selection(),
+        Filters(),
+        geoms=[],
+        fit_token="russia",
+        territory_name="Россия",
+        contour_note="",
+        show_revenue=True,
+        show_profit=True,
+        show_headcount=True,
+    )
+    assert view.header.company_registry == len(companies)
+    assert view.header.company_map == len(view.points["company"]["features"])
+    assert view.header.company_map == sum(1 for org in companies if org.status == "on_map")
+    digest = hashlib.sha256()
+    for path in tuple(paths) + (sample,):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    conn.execute("UPDATE setting SET value=? WHERE key='real_registry'", (digest.hexdigest(),))
+    conn.commit()
+
+    def fake_registry(_education, _companies, _book):
+        from agrokontur.domain.fixture import example_orgs
+        from agrokontur.ingest.registry_files import RegistryLoad
+
+        loaded = RegistryLoad()
+        loaded.orgs = example_orgs()[:1]
+        loaded.notes = ["Выборка: в листе 1 строк, пустых 0, к разбору 1. Принято 1."]
+        return loaded
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("agrokontur.seed.load_registry", fake_registry)
+    try:
+        second = seed_real_registry(conn)
+    finally:
+        monkeypatch.undo()
+    assert second is not None and second != first
+    current = conn.execute("SELECT id FROM version WHERE is_current=1").fetchone()
+    assert current["id"] == second
+    retired = conn.execute("SELECT state FROM version WHERE id=?", (first,)).fetchone()
+    assert retired["state"] == "retired"
     left = tmp_path / "left.bin"
     right = tmp_path / "right.bin"
     left.write_bytes(b"one")

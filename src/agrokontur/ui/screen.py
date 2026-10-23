@@ -129,7 +129,6 @@ def _consume_reset() -> None:
     # Новый ключ виджета, чтобы браузер не вернул прежнее «выключено».
     st.session_state.layer_epoch += 1
     st.session_state.selected = ""
-    st.session_state.pop("sample_version", None)
 
 
 def _layer_key(name: str) -> str:
@@ -444,8 +443,6 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     index = cached_attr_index(str(db_path()), int(meta["id"]), stamp)
     for org in orgs:
         org.in_sample = org.row_id in index.sample_ids
-    has_sample = bool(index.sample_ids)
-    _sync_sample(int(meta["id"]), has_sample)
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
     district_code, subject_code, settlement_code = _territory_widgets(book)
@@ -463,7 +460,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
             _checkbox("Вузы", "type_vuz", True)
             _checkbox("Компании", "type_company", True)
             _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
-            filters, filter_error = _filter_widgets(base, financials, meta, has_sample)
+            filters, filter_error = _filter_widgets(base, financials, meta)
             if filter_error:
                 st.error(filter_error)
     view = build_slice(
@@ -525,16 +522,7 @@ def _territory_widgets(book):
     return district_code, subject_code, settlement_code
 
 
-def _sync_sample(version_id: int, has_sample: bool) -> None:
-    """Включён только у версии с меткой выборки. Сброс забывает выбор и берёт это правило заново."""
-
-    token = (int(version_id), bool(has_sample))
-    if st.session_state.get("sample_version") != token:
-        st.session_state.sample_version = token
-        st.session_state.sample_only = bool(has_sample)
-
-
-def _filter_widgets(base, financials, meta, has_sample: bool):
+def _filter_widgets(base, financials, meta):
     st.text_input("Поиск", key="search", placeholder="Название, адрес или ИНН")
     education = [org for org in base.territorial if org.type in {"suz", "vuz"}]
     with st.expander("Образование"):
@@ -567,26 +555,17 @@ def _filter_widgets(base, financials, meta, has_sample: bool):
     error = ""
     year = None
     money_on = bool(meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"])
-    year_col, sample_col = st.columns([2, 1])
-    with year_col:
-        if money_on:
-            years = sorted({cell.year for cell in financials if cell.year})
-            choices = ["последний год"] + [str(item) for item in years]
-            if st.session_state.year_choice not in choices:
-                st.session_state.year_choice = "последний год"
-            st.segmented_control("Год показателя", choices, key="year_choice", width="stretch")
-            chosen = st.session_state.get("year_choice") or "последний год"
-            if chosen != "последний год":
-                year = int(chosen)
-        else:
-            st.caption("Год показателя скрыт: в версии выключены выручка, прибыль и численность.")
-    with sample_col:
-        if has_sample:
-            st.checkbox("Только выборка из нового файла", key="sample_only")
-        else:
-            st.session_state.sample_only = False
-            st.caption("В этой версии нет метки выборки. Переключатель выключен, компании не скрываются.")
-    values["sample_only"] = bool(st.session_state.get("sample_only", False))
+    if money_on:
+        years = sorted({cell.year for cell in financials if cell.year})
+        choices = ["последний год"] + [str(item) for item in years]
+        if st.session_state.year_choice not in choices:
+            st.session_state.year_choice = "последний год"
+        st.segmented_control("Год показателя", choices, key="year_choice", width="stretch")
+        chosen = st.session_state.get("year_choice") or "последний год"
+        if chosen != "последний год":
+            year = int(chosen)
+    else:
+        st.caption("Год показателя скрыт: в версии выключены выручка, прибыль и численность.")
     if money_on:
         with st.expander("Компании"):
             if meta["show_revenue"]:

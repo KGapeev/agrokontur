@@ -91,6 +91,9 @@ def populations(
         if not org.subject_code:
             if org.status != "excluded":
                 unmatched.append(org)
+                # На всей России компания выборки без субъекта всё равно в том же срезе, что шапка и таблица.
+                if selection.is_russia and org.type == "company":
+                    territorial.append(org)
             continue
         if not _in_territory(org, selection):
             continue

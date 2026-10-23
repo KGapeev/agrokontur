@@ -58,10 +58,18 @@ def seed_fixture(conn: sqlite3.Connection) -> int | None:
     return version_id
 
 
+# Меняется вместе с правилом состава. Старый том с прежним штампом публикует новую версию.
+REGISTRY_LOGIC = "sample-is-composition-1"
+
+
 def _stamp(paths: tuple) -> str:
     digest = hashlib.sha256()
+    digest.update(b"logic:")
+    digest.update(REGISTRY_LOGIC.encode())
+    digest.update(b"\0")
     for path in paths:
         digest.update(path.name.encode())
+        digest.update(b"\0")
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
@@ -82,10 +90,14 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     loaded = load_registry(paths[0], paths[1], catalog())
     counts = loaded.counts()
     sample_name = sample.name if sample is not None else "выборка не найдена"
+    protocol = next((item for item in loaded.notes if item.startswith("Выборка:")), "")
     note = (
         "Реестр аграрных вузов, СУЗов и компаний АПК. "
-        f"Компании читаются из spark_kompanii_koordinaty.xlsx, выборка — {sample_name}. "
-        "Координаты из файла: широта и долгота в одной ячейке, точность «здание». "
+        f"Состав компаний задаёт только выборка {sample_name}. "
+        "Прежний файл spark_kompanii_koordinaty.xlsx обогащает ИНН, координаты и показатели 2021–2025 по ОГРН "
+        "и сам компании в реестр не добавляет. "
+        f"{protocol} "
+        "Координаты из прежнего файла: широта и долгота в одной ячейке, точность «здание». "
         "Столбцы с фамилиями в версию не входили. "
         "Суммы СПАРК переведены из млн рублей в рубли. Уставный капитал уже был в рублях. "
         "ИНН из кода налогоплательщика склеивает площадки одной организации. Строка без ИНН в сумму N не входит. "
