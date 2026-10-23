@@ -20,6 +20,14 @@ def write_event(
     )
 
 
+def upload_rejection_result(reason: str) -> str:
+    """Отказ из-за столбца руководства. В журнал не попадают имена столбцов и текст файла."""
+
+    if "физического лица" in (reason or ""):
+        return "столбец руководства"
+    return ""
+
+
 def list_events(conn: sqlite3.Connection, limit: int = 200) -> list[sqlite3.Row]:
     return list(
         conn.execute(

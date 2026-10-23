@@ -37,13 +37,38 @@ class Slice:
     points: dict[str, dict]
 
 
-def moscow_date(iso: str | None) -> str:
+def _moscow(iso: str | None) -> datetime | None:
     if not iso:
-        return ""
+        return None
     moment = datetime.fromisoformat(iso)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(MOSCOW).strftime("%d.%m.%Y")
+    return moment.astimezone(MOSCOW)
+
+
+def moscow_date(iso: str | None) -> str:
+    moment = _moscow(iso)
+    if moment is None:
+        return ""
+    return moment.strftime("%d.%m.%Y")
+
+
+def moscow_clock(iso: str | None) -> str:
+    """Часы журнала: в базе UTC, на экране московское время."""
+
+    moment = _moscow(iso)
+    if moment is None:
+        return ""
+    return moment.strftime("%d.%m.%Y %H:%M")
+
+
+@dataclass
+class AttrIndex:
+    """Атрибуты версии один раз: строка → название → значение. Без списка из сотен тысяч объектов на щелчок."""
+
+    by_row: dict[str, dict[str, str]]
+    titles: list[str]
+    sample_ids: frozenset[str]
 
 
 def unit_label(factor: int) -> str:
@@ -509,6 +534,151 @@ def _format_amounts(code: str, amounts: set[Decimal] | None) -> str:
     return _format_indicator(code, next(iter(amounts)))
 
 
+def _index_from_attrs(attrs: list[CompanyAttr]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    by_row: dict[str, dict[str, str]] = {}
+    titles: list[str] = []
+    seen: set[str] = set()
+    for attr in sorted(attrs, key=lambda item: (item.ord, item.title)):
+        if not attr.title:
+            continue
+        value = (attr.value or "").strip()
+        if value.lower() in {"none", "nan"}:
+            value = ""
+        by_row.setdefault(attr.row_id, {})[attr.title] = value
+        if attr.title not in seen:
+            seen.add(attr.title)
+            titles.append(attr.title)
+    return by_row, titles
+
+
+def _project_attrs(
+    attr_by_row: dict[str, dict[str, str]],
+    titles: list[str],
+    row_ids: set[str],
+    used: set[str],
+) -> tuple[dict[str, dict[str, str]], list[str]]:
+    present: set[str] = set()
+    for row_id in row_ids:
+        present.update(attr_by_row.get(row_id, {}))
+    rename: dict[str, str] = {}
+    shown_titles: list[str] = []
+    for title in titles:
+        if title not in present:
+            continue
+        shown = title
+        step = 2
+        while shown in used or shown in rename.values():
+            shown = f"{title} (файл)" if step == 2 else f"{title} (файл {step})"
+            step += 1
+        rename[title] = shown
+        shown_titles.append(shown)
+    projected: dict[str, dict[str, str]] = {}
+    for row_id in row_ids:
+        raw = attr_by_row.get(row_id)
+        if not raw:
+            continue
+        projected[row_id] = {rename[title]: raw[title] for title in titles if title in raw and title in rename}
+    return projected, shown_titles
+
+
+def attrs_for_rows(index: AttrIndex, row_ids: set[str]) -> list[CompanyAttr]:
+    """Атрибуты только видимых строк. Полный индекс версии при этом не копируется."""
+
+    out: list[CompanyAttr] = []
+    for row_id in row_ids:
+        raw = index.by_row.get(row_id)
+        if not raw:
+            continue
+        for ord_, title in enumerate(index.titles):
+            if title in raw:
+                out.append(CompanyAttr(row_id, ord_, title, raw[title]))
+    return out
+
+
+def company_column_records(
+    rows: list[Org],
+    financials: list[MoneyCell] | None = None,
+    attrs: list[CompanyAttr] | None = None,
+    *,
+    year: int | None = None,
+    show_revenue: bool = True,
+    show_profit: bool = True,
+    show_headcount: bool = True,
+    attr_by_row: dict[str, dict[str, str]] | None = None,
+    attr_titles: list[str] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Колонки компаний без «Участия»: его считают по срезу, а не по всей версии."""
+
+    cells = list(financials or [])
+    index = _cell_index(cells)
+    grouped = _grouped_years(index)
+    shown_year = table_year(cells, year)
+    ordered = list(rows)
+    row_ids = {org.row_id for org in ordered}
+    codes = _visible_codes(
+        cells,
+        show_revenue=show_revenue,
+        show_profit=show_profit,
+        show_headcount=show_headcount,
+    )
+    indicator_titles = [(BY_CODE[code].title_ru if code in BY_CODE else code) for code in codes]
+    year_column = "Год выручки" if show_revenue and shown_year is None else ""
+    used = set(ORG_COLUMN_TITLES.values()) | {STATUS_COLUMN, PARTICIPATION_COLUMN, year_column, *indicator_titles}
+    if attr_by_row is None:
+        attr_by_row, attr_titles = _index_from_attrs(list(attrs or []))
+    built, titles = _project_attrs(attr_by_row, list(attr_titles or []), row_ids, used)
+    records: dict[str, dict[str, str]] = {}
+    for org in ordered:
+        record: dict[str, str] = {}
+        for name in visible_org_fields():
+            record[ORG_COLUMN_TITLES[name]] = _org_text(org, name)
+        record[STATUS_COLUMN] = _status_text(org.status)
+        extra = built.get(org.row_id, {})
+        for title in titles:
+            record[title] = extra.get(title, "")
+        revenue_year = None
+        for code in codes:
+            spec = BY_CODE.get(code)
+            title = spec.title_ru if spec else code
+            if spec is not None and not spec.yearly:
+                record[title] = _format_amounts(code, _amounts(index, org, code, SNAPSHOT_YEAR))
+                continue
+            item_year, amounts = _resolve_display(grouped, org, code, shown_year)
+            record[title] = _format_amounts(code, amounts)
+            if code == "revenue":
+                revenue_year = item_year
+        if year_column:
+            record[year_column] = "" if revenue_year is None else str(revenue_year)
+        records[org.row_id] = record
+    return records
+
+
+def slice_company_records(
+    rows: list[Org],
+    financials: list[MoneyCell] | None,
+    base: dict[str, dict[str, str]],
+    *,
+    year: int | None,
+    show_revenue: bool,
+) -> tuple[list[Org], list[dict[str, str]]]:
+    """Порядок и участие считаются по видимым строкам. Кэш версии их не подставляет."""
+
+    cells = list(financials or [])
+    shown_year = table_year(cells, year)
+    ordered = list(rows)
+    grouped = _grouped_years(_cell_index(cells))
+    ordered.sort(key=lambda org: _revenue_sort_key(org, grouped, shown_year))
+    participation = aggregate(ordered, cells, "revenue", shown_year).participation if show_revenue else {}
+    records: list[dict[str, str]] = []
+    for org in ordered:
+        source = base.get(org.row_id)
+        record = dict(source) if source else {}
+        if show_revenue:
+            record[PARTICIPATION_COLUMN] = participation.get(org.row_id, "")
+        records.append(record)
+    return ordered, records
+
+
 def org_table_records(
     rows: list[Org],
     financials: list[MoneyCell] | None = None,
@@ -522,31 +692,22 @@ def org_table_records(
 ) -> tuple[list[Org], list[dict[str, str]]]:
     """Строки таблицы и словари колонок. Пустая ячейка показателя — пустая строка, не ноль."""
 
-    cells = list(financials or [])
-    index = _cell_index(cells)
-    grouped = _grouped_years(index)
-    shown_year = table_year(cells, year)
-    ordered = list(rows)
     if company:
-        ordered.sort(key=lambda org: _revenue_sort_key(org, grouped, shown_year))
-    row_ids = {org.row_id for org in ordered}
-    codes = (
-        _visible_codes(
-            cells,
+        base = company_column_records(
+            rows,
+            financials,
+            attrs,
+            year=year,
             show_revenue=show_revenue,
             show_profit=show_profit,
             show_headcount=show_headcount,
         )
-        if company
-        else []
-    )
-    indicator_titles = [(BY_CODE[code].title_ru if code in BY_CODE else code) for code in codes]
-    year_column = "Год выручки" if company and show_revenue and shown_year is None else ""
-    used = set(ORG_COLUMN_TITLES.values()) | {STATUS_COLUMN, PARTICIPATION_COLUMN, year_column, *indicator_titles}
+        return slice_company_records(rows, financials, base, year=year, show_revenue=show_revenue)
+    cells = list(financials or [])
+    ordered = list(rows)
+    row_ids = {org.row_id for org in ordered}
+    used = set(ORG_COLUMN_TITLES.values()) | {STATUS_COLUMN, PARTICIPATION_COLUMN}
     attr_by_row, attr_titles = _attr_columns(list(attrs or []), row_ids, used)
-    participation: dict[str, str] = {}
-    if company and show_revenue:
-        participation = aggregate(ordered, cells, "revenue", shown_year).participation
     records: list[dict[str, str]] = []
     for org in ordered:
         record: dict[str, str] = {}
@@ -556,22 +717,6 @@ def org_table_records(
         extra = attr_by_row.get(org.row_id, {})
         for title in attr_titles:
             record[title] = extra.get(title, "")
-        if company:
-            revenue_year = None
-            for code in codes:
-                spec = BY_CODE.get(code)
-                title = spec.title_ru if spec else code
-                if spec is not None and not spec.yearly:
-                    record[title] = _format_amounts(code, _amounts(index, org, code, SNAPSHOT_YEAR))
-                    continue
-                item_year, amounts = _resolve_display(grouped, org, code, shown_year)
-                record[title] = _format_amounts(code, amounts)
-                if code == "revenue":
-                    revenue_year = item_year
-            if year_column:
-                record[year_column] = "" if revenue_year is None else str(revenue_year)
-            if show_revenue:
-                record[PARTICIPATION_COLUMN] = participation.get(org.row_id, "")
         records.append(record)
     return ordered, records
 

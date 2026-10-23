@@ -1,5 +1,6 @@
 """Пункт 5: журнал дописывается и не хранит суммы. Учётки стенда не используются."""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -7,9 +8,9 @@ import pytest
 from agrokontur.auth.service import authenticate, create_user, disable_user
 from agrokontur.domain.fixture import example_financials, example_orgs
 from agrokontur.ingest.publish import create_draft, publish, rollback, set_decision
-from agrokontur.journal.log import write_event
+from agrokontur.journal.log import upload_rejection_result, write_event
 from agrokontur.storage.db import connect, init_db, save_rows
-from agrokontur.ui.view import moscow_date
+from agrokontur.ui.view import moscow_clock, moscow_date
 
 
 def _db(tmp_path):
@@ -134,3 +135,35 @@ def test_journal_is_append_only():
 
 def test_journal_time_shown_in_moscow():
     assert moscow_date("2026-10-23T21:30:00+00:00") == "24.10.2026"
+    assert moscow_clock("2026-10-23T21:30:00+00:00") == "24.10.2026 00:30"
+
+
+def test_journal_rows_cannot_be_rewritten(tmp_path):
+    conn = _db(tmp_path)
+    write_event(conn, "qa_tmp", "login_ok", result="вход")
+    conn.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE journal SET result=?", ("другое",))
+    conn.rollback()
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("DELETE FROM journal")
+    conn.rollback()
+    kept = conn.execute("SELECT result FROM journal").fetchone()
+    assert kept["result"] == "вход"
+
+
+def test_journal_screen_shows_moscow_time_and_logs_rejection():
+    screen = (Path(__file__).resolve().parents[1] / "src" / "agrokontur" / "ui" / "screen.py").read_text(encoding="utf-8")
+    assert "Время МСК" in screen
+    assert "moscow_clock" in screen
+    assert "upload_rejected" in screen
+    assert "Время UTC" not in screen
+
+
+def test_leadership_rejection_is_a_fixed_journal_result():
+    reason = "файл отклонён: столбец с данными физического лица: Руководство, личный телефон"
+    result = upload_rejection_result(reason)
+    assert result == "столбец руководства"
+    assert "Руководство" not in result
+    assert "телефон" not in result
+    assert upload_rejection_result("не сопоставлены обязательные столбцы") == ""

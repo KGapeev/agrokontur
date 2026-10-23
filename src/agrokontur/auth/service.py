@@ -80,6 +80,26 @@ def disable_user(conn: sqlite3.Connection, login: str, actor: str | None = None)
     write_event(conn, (actor or login)[:LOGIN_MAX], "user_disabled", result=login)
 
 
+def set_password(conn: sqlite3.Connection, login: str, password: str, actor: str | None = None) -> None:
+    """Меняет хеш существующей учётки. Пароль в журнал не пишется. Блокировка входа снимается."""
+
+    login = login.strip()
+    if not login or len(login) > LOGIN_MAX:
+        raise ValueError("учётная запись не найдена")
+    secret = password if isinstance(password, str) else ""
+    if not secret.strip() or secret.strip() == "замените":
+        raise ValueError("пароль пустой")
+    row = conn.execute("SELECT 1 FROM app_user WHERE login=?", (login,)).fetchone()
+    if row is None:
+        raise ValueError("учётная запись не найдена")
+    conn.execute(
+        "UPDATE app_user SET password_hash=? WHERE login=?",
+        (_HASHER.hash(secret), login),
+    )
+    conn.execute("DELETE FROM auth_guard WHERE login=?", (login,))
+    write_event(conn, (actor or login)[:LOGIN_MAX], "password_changed", result=login)
+
+
 def clear_lock(conn: sqlite3.Connection, login: str, actor: str | None = None) -> None:
     """Снимает блокировку и окно неудач. Учётную запись не удаляет."""
 

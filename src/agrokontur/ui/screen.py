@@ -12,7 +12,16 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from agrokontur.auth.service import ROLES, authenticate, clear_lock, create_user, disable_user, list_locks, list_users
+from agrokontur.auth.service import (
+    ROLES,
+    authenticate,
+    clear_lock,
+    create_user,
+    disable_user,
+    list_locks,
+    list_users,
+    set_password,
+)
 from agrokontur.config import basemap_mode, data_dir, db_path, tile_port
 from agrokontur.domain.metrics import top_companies
 from agrokontur.domain.populations import populations
@@ -31,22 +40,25 @@ from agrokontur.ingest.publish import (
     set_decision,
 )
 from agrokontur.ingest.reader import LoadOptions, read_frame, read_table, save_upload
-from agrokontur.journal.log import list_events, write_event
-from agrokontur.storage.db import apply_sample_flags, current_version, load_orgs, save_rows
-from agrokontur.ui.cache import cached_company_attrs
+from agrokontur.journal.log import list_events, upload_rejection_result, write_event
+from agrokontur.storage.db import current_version, load_orgs, save_rows, version_stamp
+from agrokontur.ui.cache import cached_attr_index, cached_company_columns
 from agrokontur.ui.charts import render_yearly_charts
 from agrokontur.ui.map_component import agrokontur_map
 from agrokontur.ui.state import DEFAULTS, apply_marker
 from agrokontur.ui.view import (
+    attrs_for_rows,
     build_org_card,
     build_slice,
     company_chart_bars,
     filters_from,
     money_bound,
+    moscow_clock,
     moscow_date,
     org_table_records,
     parse_bound,
     resolve_territory,
+    slice_company_records,
     unit_label,
 )
 
@@ -270,6 +282,19 @@ def _admin(conn: sqlite3.Connection, user) -> None:
                     st.error("Такая учётная запись уже есть")
                 except ValueError as exc:
                     st.error(str(exc))
+    st.subheader("Сменить пароль")
+    st.caption("Том и журнал при этом не стираются. Блокировка входа выбранной учётки снимается.")
+    with st.form("change-password"):
+        target_login = st.selectbox("Учётная запись", [row["login"] for row in rows] or [user.login])
+        new_password = st.text_input("Новый пароль", type="password")
+        if st.form_submit_button("Сменить пароль", type="primary"):
+            try:
+                set_password(conn, target_login, new_password, actor=user.login)
+                conn.commit()
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
     active = [row["login"] for row in rows if not row["disabled_at"] and row["login"] != user.login]
     if active:
         target = st.selectbox("Отключить", active)
@@ -308,10 +333,10 @@ def _admin(conn: sqlite3.Connection, user) -> None:
             pd.DataFrame(
                 [
                     {
-                        "Время UTC": row["at_utc"],
+                        "Время МСК": moscow_clock(row["at_utc"]),
                         "Учётная запись": row["login"],
                         "Событие": row["event_type"],
-                        "Версия": row["version_id"] or "",
+                        "Версия": "" if row["version_id"] is None else str(row["version_id"]),
                         "Строка": row["row_id"] or "",
                         "Результат": row["result"] or "",
                     }
@@ -415,9 +440,12 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
         st.error("Справочник контуров не собран.")
         return
     orgs, financials = load_orgs(conn, int(meta["id"]))
-    attrs = cached_company_attrs(str(db_path()), int(meta["id"]))
-    apply_sample_flags(orgs, attrs)
-    _sync_sample(int(meta["id"]), _version_has_sample(attrs))
+    stamp = version_stamp(conn, int(meta["id"]))
+    index = cached_attr_index(str(db_path()), int(meta["id"]), stamp)
+    for org in orgs:
+        org.in_sample = org.row_id in index.sample_ids
+    has_sample = bool(index.sample_ids)
+    _sync_sample(int(meta["id"]), has_sample)
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
     district_code, subject_code, settlement_code = _territory_widgets(book)
@@ -435,7 +463,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
             _checkbox("Вузы", "type_vuz", True)
             _checkbox("Компании", "type_company", True)
             _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
-            filters, filter_error = _filter_widgets(base, financials, meta, _version_has_sample(attrs))
+            filters, filter_error = _filter_widgets(base, financials, meta, has_sample)
             if filter_error:
                 st.error(filter_error)
     view = build_slice(
@@ -453,10 +481,10 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     )
     with right:
         _draw_map(view)
-    _org_dialog_if_selected(view, orgs, financials, attrs)
+    _org_dialog_if_selected(view, orgs, financials, index)
     _metrics(view, financials, int(meta["id"]))
     _signals(view)
-    _tables(view, financials, attrs, conn, user, meta)
+    _tables(view, financials, index, conn, user, meta, stamp)
     _exports(conn, user, meta, view, financials)
 
 
@@ -495,10 +523,6 @@ def _territory_widgets(book):
         if st.session_state.settlement != "весь субъект":
             settlement_code = next(item.code for item in settlements if item.name == st.session_state.settlement)
     return district_code, subject_code, settlement_code
-
-
-def _version_has_sample(attrs) -> bool:
-    return any(item.title == "Выборка" and (item.value or "").strip().casefold() == "да" for item in attrs)
 
 
 def _sync_sample(version_id: int, has_sample: bool) -> None:
@@ -649,7 +673,7 @@ def _org_dialog(card) -> None:
         st.write("других строк среза в этом контуре нет")
 
 
-def _org_dialog_if_selected(view, orgs, financials, attrs) -> None:
+def _org_dialog_if_selected(view, orgs, financials, index) -> None:
     selected = st.session_state.get("selected") or ""
     if not selected:
         return
@@ -664,7 +688,7 @@ def _org_dialog_if_selected(view, orgs, financials, attrs) -> None:
     card = build_org_card(
         org,
         financials,
-        attrs,
+        attrs_for_rows(index, {org.row_id}),
         neighbors,
         registry=view.pops.registry,
         year=view.filters.year,
@@ -759,20 +783,20 @@ def _signals(view) -> None:
         st.markdown(f'<div class="ak-card ak-signal">{html.escape(item.text)}</div>', unsafe_allow_html=True)
 
 
-def _tables(view, financials, attrs, conn, user, meta) -> None:
+def _tables(view, financials, index, conn, user, meta, stamp: str) -> None:
     tabs = st.tabs(["СУЗы", "Вузы", "Компании", "Территории", "Качество адресов"])
     with tabs[0]:
-        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view, financials, attrs, conn, user, meta)
+        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view, financials, index, conn, user, meta, stamp)
     with tabs[1]:
-        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view, financials, attrs, conn, user, meta)
+        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view, financials, index, conn, user, meta, stamp)
     with tabs[2]:
-        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, attrs, conn, user, meta)
+        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, index, conn, user, meta, stamp)
     with tabs[3]:
         _territory_table(view)
     with tabs[4]:
         if view.pops.unmatched:
             st.caption(f"Без субъекта, видно только по России: {len(view.pops.unmatched)}")
-        _org_table(view.pops.quality, "quality", False, view, financials, attrs, conn, user, meta)
+        _org_table(view.pops.quality, "quality", False, view, financials, index, conn, user, meta, stamp)
 
 
 def _csv_bytes(frame: pd.DataFrame) -> bytes:
@@ -782,20 +806,39 @@ def _csv_bytes(frame: pd.DataFrame) -> bytes:
     return copied.to_csv(index=False).encode("utf-8-sig")
 
 
-def _org_table(rows, key: str, company: bool, view, financials, attrs, conn, user, meta) -> None:
+def _org_table(rows, key: str, company: bool, view, financials, index, conn, user, meta, stamp: str) -> None:
     if not rows:
         _empty("В срезе нет строк", "Смягчите фильтр или выберите другую территорию.")
         return
-    ordered, records = org_table_records(
-        rows,
-        financials,
-        attrs,
-        year=view.filters.year,
-        company=company,
-        show_revenue=view.header.show_revenue,
-        show_profit=view.header.show_profit,
-        show_headcount=view.header.show_headcount,
-    )
+    if company:
+        year_key = -1 if view.filters.year is None else int(view.filters.year)
+        base = cached_company_columns(
+            str(db_path()),
+            int(meta["id"]),
+            stamp,
+            year_key,
+            int(view.header.show_revenue),
+            int(view.header.show_profit),
+            int(view.header.show_headcount),
+        )
+        ordered, records = slice_company_records(
+            rows,
+            financials,
+            base,
+            year=view.filters.year,
+            show_revenue=view.header.show_revenue,
+        )
+    else:
+        ordered, records = org_table_records(
+            rows,
+            financials,
+            attrs_for_rows(index, {org.row_id for org in rows}),
+            year=view.filters.year,
+            company=False,
+            show_revenue=view.header.show_revenue,
+            show_profit=view.header.show_profit,
+            show_headcount=view.header.show_headcount,
+        )
     frame = pd.DataFrame(records)
     columns = list(frame.columns)
     chosen = st.multiselect("Колонки", columns, default=columns, key=f"cols-{key}-{view.fit_token}")
@@ -964,6 +1007,12 @@ def _upload(conn: sqlite3.Connection, user) -> None:
         return
     if not result.ok:
         st.error(result.reason)
+        rejection = upload_rejection_result(result.reason)
+        mark = f"{token}:rejected"
+        if rejection and st.session_state.get("upload_reject_mark") != mark:
+            write_event(conn, user.login, "upload_rejected", result=rejection)
+            conn.commit()
+            st.session_state.upload_reject_mark = mark
         return
     st.write(f"Строк в черновик: {len(result.orgs)}. Показатели: выручка {'да' if result.show_revenue else 'нет'}, прибыль {'да' if result.show_profit else 'нет'}.")
     if result.protocol:

@@ -1,4 +1,4 @@
-"""Кэш атрибутов версии. Ключ — путь базы и номер версии, не содержимое ячеек."""
+"""Кэш атрибутов и колонок компаний. Объект остаётся в памяти и не собирается заново на каждый щелчок."""
 
 from __future__ import annotations
 
@@ -6,24 +6,54 @@ import sqlite3
 
 import streamlit as st
 
-from agrokontur.domain.models import CompanyAttr
+from agrokontur.storage.db import load_orgs, read_attr_index
+from agrokontur.ui.view import AttrIndex, company_column_records
 
 
-@st.cache_data(show_spinner=False)
-def _attrs_cached(path: str, version_id: int) -> tuple[tuple, ...]:
+def _connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@st.cache_resource(show_spinner=False)
+def cached_attr_index(path: str, version_id: int, stamp: str) -> AttrIndex:
+    _ = stamp
+    conn = _connect(path)
     try:
-        rows = conn.execute(
-            """
-            SELECT row_id, ord, title, value
-            FROM company_attr WHERE version_id=? ORDER BY row_id, ord, title
-            """,
-            (int(version_id),),
-        ).fetchall()
+        by_row, titles, sample_ids = read_attr_index(conn, int(version_id))
     finally:
         conn.close()
-    return tuple((row[0], int(row[1]), row[2], row[3] or "") for row in rows)
+    return AttrIndex(by_row, titles, sample_ids)
 
 
-def cached_company_attrs(path: str, version_id: int) -> list[CompanyAttr]:
-    return [CompanyAttr(row_id, ord_, title, value) for row_id, ord_, title, value in _attrs_cached(path, int(version_id))]
+@st.cache_resource(show_spinner=False)
+def cached_company_columns(
+    path: str,
+    version_id: int,
+    stamp: str,
+    year_key: int,
+    show_revenue: int,
+    show_profit: int,
+    show_headcount: int,
+) -> dict[str, dict[str, str]]:
+    index = cached_attr_index(path, int(version_id), stamp)
+    conn = _connect(path)
+    try:
+        orgs, financials = load_orgs(conn, int(version_id))
+    finally:
+        conn.close()
+    companies = [org for org in orgs if org.type == "company"]
+    for org in companies:
+        org.in_sample = org.row_id in index.sample_ids
+    year = None if int(year_key) < 0 else int(year_key)
+    return company_column_records(
+        companies,
+        financials,
+        year=year,
+        show_revenue=bool(show_revenue),
+        show_profit=bool(show_profit),
+        show_headcount=bool(show_headcount),
+        attr_by_row=index.by_row,
+        attr_titles=index.titles,
+    )

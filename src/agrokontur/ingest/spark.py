@@ -33,7 +33,8 @@ _SCI = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
 _TAIL = re.compile(r"^(\d+)[.,]0+$")
 _OGRN_LEN = (13, 15)
 _EMPTY_WORDS = {"н/д", "н.д.", "н.д", "nd", "n/a", "na", "—", "-", "–", "нет данных"}
-_BLOCK = ("руковод", "директор", "паспорт", "личн")
+# «личн» не ловит «различные»: перед корнем нужна граница слова. «ё» уже стала «е».
+_BLOCK_RE = re.compile(r"руковод|директор|паспорт|(?<![а-яе])личн")
 
 
 @dataclass
@@ -96,8 +97,7 @@ def store_amount(amount: Decimal, unit: str) -> float | None:
 
 
 def blocked_column(name: object) -> bool:
-    folded = fold(name)
-    return any(token in folded for token in _BLOCK)
+    return _BLOCK_RE.search(fold(name)) is not None
 
 
 def identifier_digits(value: object) -> str:
@@ -333,6 +333,7 @@ def _orphan(
 
 def _compare_2025(name: str, ogrn: str, row: pd.Series, values: dict, notes: list[str]) -> None:
     found = 0
+    missing = 0
     for column in row.index:
         parsed = parse_wide_column(column)
         if parsed is None or parsed[0] != 2025:
@@ -351,13 +352,25 @@ def _compare_2025(name: str, ogrn: str, row: pd.Series, values: dict, notes: lis
         fresh = Decimal(int(stored)) if float(stored).is_integer() else Decimal(str(stored))
         if known and fresh in known:
             continue
-        found += 1
-        if found <= 3:
+        if known:
+            found += 1
+            if found <= 3:
+                notes.append(
+                    f"{name}: {year}, {title} в выборке отличается от прежнего файла, оставлено значение прежнего файла"
+                )
+            continue
+        missing += 1
+        if missing <= 3:
             notes.append(
-                f"{name}: {year}, {title} в выборке отличается от прежнего файла, оставлено значение прежнего файла"
+                f"{name}: {year}, {title} есть только в выборке, значение выборки не используется, ячейка остаётся пустой"
             )
     if found > 3:
         notes.append(f"{name}: ещё {found - 3} расхождений 2025 года, оставлено значение прежнего файла")
+    if missing > 3:
+        notes.append(
+            f"{name}: ещё {missing - 3} показателей 2025 года есть только в выборке, "
+            "значение выборки не используется, ячейка остаётся пустой"
+        )
 
 
 def _take_numbers(

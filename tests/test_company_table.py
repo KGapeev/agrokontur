@@ -10,7 +10,9 @@ from agrokontur.ui.view import (
     HIDDEN_ORG_FIELDS,
     ORG_COLUMN_TITLES,
     build_org_card,
+    company_column_records,
     org_table_records,
+    slice_company_records,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,3 +157,17 @@ def test_dialog_and_flyto_are_wired():
     assert "on_dismiss=_dismiss_card" in screen
     assert "flyTo(" in html
     assert "Photon" not in screen
+
+
+def test_slice_participation_is_not_taken_from_the_full_version():
+    pair = [org for org in example_orgs() if org.inn == "7700000010"]
+    base = company_column_records(pair, example_financials(), show_revenue=True)
+    assert base
+    assert all("Участие" not in row for row in base.values())
+    ordered, records = slice_company_records(pair, example_financials(), base, year=None, show_revenue=True)
+    by_id = {org.row_id: record for org, record in zip(ordered, records)}
+    assert by_id["co-alpha"]["Участие"] == "учтена"
+    assert by_id["co-warehouse"]["Участие"] == "повтор того же ИНН"
+    warehouse = [org for org in pair if org.row_id == "co-warehouse"]
+    _ordered, alone = slice_company_records(warehouse, example_financials(), base, year=None, show_revenue=True)
+    assert alone[0]["Участие"] == "учтена"

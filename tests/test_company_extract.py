@@ -20,9 +20,9 @@ from agrokontur.ingest.registry_files import (
     parse_coordinate_pair,
     registry_paths,
 )
-from agrokontur.ingest.spark import identifier_digits, parse_number, sample_path_near
+from agrokontur.ingest.spark import _compare_2025, blocked_column, identifier_digits, parse_number, sample_path_near
 from agrokontur.seed import _stamp, seed_real_registry
-from agrokontur.storage.db import connect, init_db
+from agrokontur.storage.db import connect, init_db, load_company_attrs
 from agrokontur.ui.view import build_slice
 from tests.support_sheets import SAMPLE_FILE, load_pair, write_sheet
 
@@ -382,6 +382,9 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path):
     note = conn.execute("SELECT source_note FROM version WHERE is_current=1").fetchone()["source_note"]
     assert "точность «здание»" in note
     assert sample.name in note
+    attrs = load_company_attrs(conn, first)
+    assert attrs
+    assert any(item.title == "Выборка" and item.value == "да" for item in attrs)
     left = tmp_path / "left.bin"
     right = tmp_path / "right.bin"
     left.write_bytes(b"one")
@@ -471,3 +474,26 @@ def test_companies_alias_reads_sample_column_as_ignored(tmp_path):
     bundle = _companies(primary, book, [])
     assert bundle.orgs
     assert FIO not in _blob(bundle)
+
+
+def test_various_is_not_personal_and_missing_2025_is_not_called_kept():
+    import pandas as pd
+
+    assert blocked_column("Различные показатели") is False
+    assert blocked_column("Личный телефон") is True
+    assert blocked_column("Руководство") is True
+    empty: list[str] = []
+    _compare_2025("Ромашка", OGRN, pd.Series({"2025, Выручка, млн. RUB": "12"}), {}, empty)
+    assert empty
+    assert all("оставлено значение прежнего файла" not in note for note in empty)
+    assert "не используется" in empty[0]
+    assert "пустой" in empty[0]
+    kept: list[str] = []
+    _compare_2025(
+        "Ромашка",
+        OGRN,
+        pd.Series({"2025, Выручка, млн. RUB": "12"}),
+        {(OGRN, "revenue", 2025): {Decimal("1")}},
+        kept,
+    )
+    assert any("оставлено значение прежнего файла" in note for note in kept)

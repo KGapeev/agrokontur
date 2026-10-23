@@ -149,6 +149,24 @@ def init_db(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(auth_guard)")}
     if "window_start" not in columns:
         conn.execute("ALTER TABLE auth_guard ADD COLUMN window_start TEXT")
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS journal_no_rewrite
+        BEFORE UPDATE ON journal
+        BEGIN
+            SELECT RAISE(ABORT, 'журнал только для добавления');
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS journal_no_remove
+        BEFORE DELETE ON journal
+        BEGIN
+            SELECT RAISE(ABORT, 'журнал только для добавления');
+        END
+        """
+    )
     conn.commit()
 
 
@@ -218,6 +236,54 @@ def load_company_attrs(conn: sqlite3.Connection, version_id: int) -> list[Compan
     ]
 
 
+def read_attr_index(
+    conn: sqlite3.Connection, version_id: int
+) -> tuple[dict[str, dict[str, str]], list[str], frozenset[str]]:
+    """Словарь атрибутов без сборки CompanyAttr на каждую ячейку."""
+
+    by_row: dict[str, dict[str, str]] = {}
+    titles: list[str] = []
+    seen: set[str] = set()
+    sample: set[str] = set()
+    rows = conn.execute(
+        """
+        SELECT row_id, ord, title, value
+        FROM company_attr WHERE version_id=? ORDER BY ord, title
+        """,
+        (int(version_id),),
+    )
+    for row_id, _ord, title, value in rows:
+        if not title:
+            continue
+        text = (value or "").strip()
+        if text.lower() in {"none", "nan"}:
+            text = ""
+        by_row.setdefault(row_id, {})[title] = text
+        if title not in seen:
+            seen.add(title)
+            titles.append(title)
+        if title == "Выборка" and text.casefold() == "да":
+            sample.add(row_id)
+    return by_row, titles, frozenset(sample)
+
+
+def version_stamp(conn: sqlite3.Connection, version_id: int) -> str:
+    """Меняется, когда версию перезаписали: дата публикации, число строк, последний id показателя."""
+
+    row = conn.execute(
+        """
+        SELECT
+            (SELECT published_at FROM version WHERE id = ?),
+            (SELECT COUNT(*) FROM company_attr WHERE version_id = ?),
+            (SELECT COUNT(*) FROM org WHERE version_id = ?),
+            (SELECT COUNT(*) FROM metric_def WHERE version_id = ?),
+            (SELECT MAX(id) FROM financial WHERE version_id = ?)
+        """,
+        (version_id, version_id, version_id, version_id, version_id),
+    ).fetchone()
+    return "|".join("" if item is None else str(item) for item in row)
+
+
 def apply_sample_flags(orgs: list[Org], attrs: list[CompanyAttr]) -> None:
     """Метка выборки живёт в company_attr, чтобы таблицу org не расширять."""
 
@@ -238,8 +304,11 @@ def save_rows(
     conn.execute("DELETE FROM org WHERE version_id=?", (version_id,))
     conn.execute("DELETE FROM financial WHERE version_id=?", (version_id,))
     conn.execute("DELETE FROM coordinate WHERE version_id=?", (version_id,))
-    conn.execute("DELETE FROM metric_def WHERE version_id=?", (version_id,))
-    conn.execute("DELETE FROM company_attr WHERE version_id=?", (version_id,))
+    # None — не трогать уже записанные метрики и атрибуты. Пустой список по-прежнему очищает.
+    if metrics is not None:
+        conn.execute("DELETE FROM metric_def WHERE version_id=?", (version_id,))
+    if attrs is not None:
+        conn.execute("DELETE FROM company_attr WHERE version_id=?", (version_id,))
     conn.executemany(
         """
         INSERT INTO org (
