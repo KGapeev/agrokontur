@@ -25,12 +25,18 @@ def moscow_stamp(moment: datetime | None = None) -> str:
     return current.astimezone(MOSCOW).strftime("%Y%m%d")
 
 
+def quote_formula(value: object) -> object:
+    """Непустая строка с = + - @ остаётся текстом. Пустая строка апостроф не получает."""
+
+    if isinstance(value, str) and value and value[0] in "=+-@":
+        return "'" + value
+    return value
+
+
 def _append(sheet, values) -> None:
     """Строка, которая начинается с = + - @, в Excel стала бы формулой. Апостроф оставляет текст."""
 
-    sheet.append(
-        ["'" + value if isinstance(value, str) and value[:1] in "=+-@" else value for value in values]
-    )
+    sheet.append([quote_formula(value) for value in values])
 
 
 def _header_row(sheet, titles: list[str]) -> None:

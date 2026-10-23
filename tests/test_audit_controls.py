@@ -5,11 +5,11 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from agrokontur.auth.service import authenticate, bootstrap, create_user
+from agrokontur.auth.service import authenticate, bootstrap, clear_lock, create_user
 from agrokontur.domain.fixture import example_financials, example_orgs
 from agrokontur.domain.models import Filters, Org, Selection
 from agrokontur.domain.populations import populations
-from agrokontur.export.book import NOTE, build_workbook
+from agrokontur.export.book import NOTE, build_workbook, quote_formula
 from agrokontur.ingest.reader import LoadOptions, read_table, save_upload
 from agrokontur.seed import ensure_demo_users
 from agrokontur.storage.db import connect, init_db
@@ -76,6 +76,30 @@ def test_five_failures_lock_the_login_for_the_right_password(tmp_path):
     assert authenticate(conn, "qa_tmp", "secret-qa") is not None
 
 
+def test_expired_lock_starts_a_new_window(tmp_path):
+    conn = _db(tmp_path)
+    create_user(conn, "qa_tmp", "secret-qa", "analyst")
+    conn.commit()
+    for _ in range(5):
+        assert authenticate(conn, "qa_tmp", "wrong") is None
+    assert authenticate(conn, "qa_tmp", "secret-qa") is None
+    conn.execute(
+        "UPDATE auth_guard SET locked_until=? WHERE login=?",
+        ("2000-01-01T00:00:00+00:00", "qa_tmp"),
+    )
+    conn.commit()
+    assert authenticate(conn, "qa_tmp", "wrong") is None
+    guard = conn.execute("SELECT failures, locked_until FROM auth_guard WHERE login=?", ("qa_tmp",)).fetchone()
+    assert int(guard["failures"]) == 1
+    assert guard["locked_until"] is None
+    assert authenticate(conn, "qa_tmp", "secret-qa") is not None
+    clear_lock(conn, "qa_tmp", actor="admin")
+    conn.commit()
+    assert conn.execute("SELECT 1 FROM auth_guard WHERE login='qa_tmp'").fetchone() is None
+    assert conn.execute("SELECT 1 FROM journal WHERE event_type='login_unlocked'").fetchone() is not None
+    assert conn.execute("SELECT 1 FROM journal WHERE event_type='login_locked'").fetchone() is not None
+
+
 def test_formula_prefix_is_text_and_totals_keys_stay():
     orgs = example_orgs()
     named = [
@@ -98,6 +122,18 @@ def test_formula_prefix_is_text_and_totals_keys_stay():
     assert book["Компании"]["A2"].value == NOTE
     names = [row[0].value for row in book["Компании"].iter_rows(min_row=3, max_col=1)]
     assert "'=1+1" in names
+    assert quote_formula("") == ""
+    assert quote_formula("=1+1") == "'=1+1"
+    assert quote_formula(None) is None
+    from openpyxl import Workbook
+
+    grid = Workbook().active
+    from agrokontur.export.book import _append
+
+    _append(grid, ["", "=1+1", None])
+    assert grid["A1"].value in (None, "")
+    assert grid["B1"].value == "'=1+1"
+    assert grid["C1"].value is None
     totals = [row[0].value for row in book["Итоги"].iter_rows(max_col=1)]
     assert totals[:4] == ["Версия", "Территория", "Дата формирования", "Учётная запись"]
     assert "Сумма выручки, руб." in totals

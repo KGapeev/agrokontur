@@ -106,7 +106,8 @@ CREATE TABLE IF NOT EXISTS journal (
 CREATE TABLE IF NOT EXISTS auth_guard (
     login TEXT PRIMARY KEY,
     failures INTEGER NOT NULL DEFAULT 0,
-    locked_until TEXT
+    locked_until TEXT,
+    window_start TEXT
 );
 CREATE TABLE IF NOT EXISTS setting (
     key TEXT PRIMARY KEY,
@@ -145,6 +146,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(auth_guard)")}
+    if "window_start" not in columns:
+        conn.execute("ALTER TABLE auth_guard ADD COLUMN window_start TEXT")
     conn.commit()
 
 

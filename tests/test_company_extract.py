@@ -1,6 +1,7 @@
 """Пункт 1 приёмки: основной файл, выборка, деньги и вузы. Без сети."""
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -19,11 +20,11 @@ from agrokontur.ingest.registry_files import (
     parse_coordinate_pair,
     registry_paths,
 )
-from agrokontur.ingest.spark import SAMPLE_FILE, identifier_digits, sample_path_near
+from agrokontur.ingest.spark import identifier_digits, parse_number, sample_path_near
 from agrokontur.seed import _stamp, seed_real_registry
 from agrokontur.storage.db import connect, init_db
 from agrokontur.ui.view import build_slice
-from tests.support_sheets import load_pair, write_sheet
+from tests.support_sheets import SAMPLE_FILE, load_pair, write_sheet
 
 ROOT = Path(__file__).resolve().parents[1]
 FIO = "Тестов Тест Тестович"
@@ -72,13 +73,19 @@ def test_millions_to_rubles():
     assert _rub_from_millions("0,0000005") == 1.0
     assert _rub_from_millions("") is None
     assert _rub_from_millions("abc") is None
+    assert parse_number("1,234.5") == Decimal("1234.5")
+    assert parse_number("\u22121,5") == Decimal("-1.5")
+    assert parse_number("1,5") == Decimal("1.5")
 
 
 def test_main_file_stays_primary_source(real_company_bundle):
     paths = registry_paths()
     assert paths is not None
     assert paths[1].name == COMPANY_FILE
-    assert sample_path_near(paths[1]).name == SAMPLE_FILE
+    sample = sample_path_near(paths[1])
+    assert sample is not None
+    assert "выборк" in sample.name.casefold()
+    assert "20261013_2312" not in Path("src/agrokontur/ingest/spark.py").read_text(encoding="utf-8")
     years = {cell.year for cell in real_company_bundle.cells}
     assert {2021, 2022, 2023, 2024, 2025} <= years
     matched = [org for org in real_company_bundle.orgs if org.in_sample and org.inn]
@@ -101,7 +108,7 @@ def test_sample_manager_column_not_read(tmp_path, real_company_bundle):
     import pandas as pd
 
     paths = registry_paths()
-    frame = pd.read_excel(paths[1].parent / SAMPLE_FILE, sheet_name="report", header=3, dtype=str)
+    frame = pd.read_excel(sample_path_near(paths[1]), sheet_name="report", header=3, dtype=str)
     assert "Руководство" in set(frame.columns)
     values = [str(item).strip() for item in frame["Руководство"].dropna().unique() if len(str(item).strip()) >= 8]
     assert not any("руковод" in attr.title.casefold() or "директор" in attr.title.casefold() for attr in real_company_bundle.attrs)
@@ -374,7 +381,7 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path):
     assert seed_real_registry(conn) is None
     note = conn.execute("SELECT source_note FROM version WHERE is_current=1").fetchone()["source_note"]
     assert "точность «здание»" in note
-    assert SAMPLE_FILE in note
+    assert sample.name in note
     left = tmp_path / "left.bin"
     right = tmp_path / "right.bin"
     left.write_bytes(b"one")

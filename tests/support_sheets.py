@@ -5,8 +5,11 @@ from __future__ import annotations
 from openpyxl import Workbook
 
 from agrokontur.geo.contours import catalog
-from agrokontur.ingest.spark import SAMPLE_FILE, load_companies
+from agrokontur.ingest.spark import load_companies
 from agrokontur.ingest.subjects import alias_index
+
+# Имя только для синтетического файла в тесте: в коде поиска выборки оно не зашито.
+SAMPLE_FILE = "СПАРК_Выборка_компаний_20261013_2312.xlsx"
 
 
 def write_sheet(path, rows, *, sheet="Sheet1", preamble=0, extra_headers=()):

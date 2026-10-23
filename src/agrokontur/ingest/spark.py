@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
@@ -21,7 +22,6 @@ from agrokontur.geo.contours import Catalog
 from agrokontur.ingest.registry_files import parse_coordinate_pair
 from agrokontur.ingest.subjects import resolve_subject
 
-SAMPLE_FILE = "СПАРК_Выборка_компаний_20261013_2312.xlsx"
 MILLION = Decimal(1_000_000)
 THOUSAND = Decimal(1000)
 SAMPLE_ATTR = "Выборка"
@@ -61,9 +61,22 @@ def parse_wide_column(name: object) -> tuple[int, str, str] | None:
 
 
 def parse_number(value: object) -> Decimal | None:
-    text = _text(value).replace("\xa0", "").replace(" ", "").replace(",", ".")
+    text = (
+        _text(value)
+        .replace("\xa0", "")
+        .replace(" ", "")
+        .replace("\u2212", "-")
+        .replace("\u2013", "-")
+    )
     if not text or text.lower() in _EMPTY_WORDS:
         return None
+    if "," in text and "." in text:
+        if text.rfind(".") > text.rfind(","):
+            text = text.replace(",", "")
+        else:
+            text = text.replace(".", "").replace(",", ".")
+    else:
+        text = text.replace(",", ".")
     try:
         return Decimal(text)
     except Exception:
@@ -131,10 +144,28 @@ def ogrn_key(value: object) -> str:
 
 
 def sample_path_near(companies: Path) -> Path | None:
-    candidate = companies.parent / SAMPLE_FILE
-    if candidate.is_file():
-        return candidate
-    return None
+    """Файл выборки рядом с основным. Имя не зашито: годится соседний xlsx со словом «выборк».
+
+    AGRO_SAMPLE_FILE задаёт имя или путь явно и не подменяет основной файл.
+    """
+
+    parent = companies.parent
+    override = os.environ.get("AGRO_SAMPLE_FILE", "").strip()
+    if override:
+        candidate = Path(override)
+        if not candidate.is_absolute():
+            candidate = parent / override
+        if candidate.is_file() and candidate.resolve() != companies.resolve():
+            return candidate
+        return None
+    matches = [
+        path
+        for path in sorted(parent.glob("*.xlsx"))
+        if path.resolve() != companies.resolve() and "выборк" in path.name.casefold()
+    ]
+    if not matches:
+        return None
+    return matches[0]
 
 
 def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]]) -> CompanyBundle:

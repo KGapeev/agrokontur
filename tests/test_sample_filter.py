@@ -84,9 +84,11 @@ def _view(bundle, sample_only, year=None):
 
 def test_switch_default_is_on():
     screen = Path("src/agrokontur/ui/screen.py").read_text(encoding="utf-8")
-    assert DEFAULTS["sample_only"] is True
+    assert DEFAULTS["sample_only"] is False
     assert "Только выборка из нового файла" in screen
+    assert "нет метки выборки" in screen
     assert screen.index("Год показателя") < screen.index("Выручка от, млн руб.")
+    assert screen.index("Только выборка из нового файла") < screen.index('st.expander("Компании")')
 
 
 def test_switch_on_composition_is_intersection_by_ogrn(tmp_path):
@@ -358,11 +360,12 @@ def test_reset_restores_switch_default_on():
     assert "def _consume_reset" in screen
     assert "for key, value in DEFAULTS.items()" in screen
     restored = filters_from(dict(DEFAULTS), None)
-    assert restored.sample_only is True
+    assert restored.sample_only is False
+    assert "sample_version" in screen
 
 
 def test_filter_change_does_not_flip_switch():
-    changed = filters_from({**DEFAULTS, "search": "ромашка"}, 2024)
+    changed = filters_from({**DEFAULTS, "search": "ромашка", "sample_only": True}, 2024)
     assert changed.sample_only is True
     assert changed.year == 2024
     assert changed.search == "ромашка"

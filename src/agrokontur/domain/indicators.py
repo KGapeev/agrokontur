@@ -43,6 +43,22 @@ INDICATORS: tuple[IndicatorSpec, ...] = (
 
 BY_CODE = {item.code: item for item in INDICATORS}
 BY_COLUMN = {item.column_title: item for item in INDICATORS}
+
+
+def hidden_by_flags(*, show_revenue: bool, show_profit: bool, show_headcount: bool) -> set[str]:
+    """Выручка закрывает себя и денежные показатели без своего флага.
+
+    Прибыль и численность закрываются только своими флагами версии.
+    """
+
+    hidden: set[str] = set()
+    if not show_revenue:
+        hidden.update(item.code for item in INDICATORS if item.code not in {"profit", "headcount"})
+    if not show_profit:
+        hidden.add("profit")
+    if not show_headcount:
+        hidden.add("headcount")
+    return hidden
 # Год 0 у уставного капитала означает «не ряд», а значение на дату файла.
 SNAPSHOT_YEAR = 0
 

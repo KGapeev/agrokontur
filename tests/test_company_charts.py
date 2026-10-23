@@ -9,7 +9,7 @@ from agrokontur.domain.indicators import series
 from agrokontur.domain.metrics import Header, build_header
 from agrokontur.domain.models import Filters, MoneyCell, Selection
 from agrokontur.domain.money import aggregate, format_millions
-from agrokontur.ui.charts import EMPTY_SLICE, bar_height, chart_codes, yearly_chart_figures
+from agrokontur.ui.charts import EMPTY_SLICE, bar_height, chart_cache_key, chart_codes, yearly_chart_figures
 from agrokontur.ui.view import build_slice, company_chart_bars
 
 
@@ -172,8 +172,42 @@ def test_yearly_chart_skips_hidden_profit_and_empty_slice():
     assert "render_yearly_charts" in screen
 
 
+def test_chart_cache_key_is_slice_not_cells(monkeypatch):
+    from agrokontur.domain.indicators import series as real_series
+
+    calls = {"n": 0}
+
+    def wrapped(*args, **kwargs):
+        calls["n"] += 1
+        return real_series(*args, **kwargs)
+
+    monkeypatch.setattr("agrokontur.ui.charts.series", wrapped)
+    from agrokontur.ui.charts import _cached_points
+
+    _cached_points.clear()
+    orgs = example_orgs()
+    cells = example_financials()
+    yearly_chart_figures(orgs, cells, version_id=4242)
+    first = calls["n"]
+    assert first > 0
+    yearly_chart_figures(orgs, cells, version_id=4242)
+    assert calls["n"] == first
+    key = chart_cache_key(
+        4242,
+        orgs,
+        cells,
+        show_revenue=True,
+        show_profit=True,
+        show_headcount=True,
+        codes=("revenue",),
+        years=(2024,),
+    )
+    assert key[0] == 4242
+    assert cells[0].amount not in key
+
+
 def test_yearly_chart_colors_stay_in_palette():
-    allowed = {"#5858F8", "#4F7F0F", "#9A6400", "#5FC9E5", "#237F99", "#4D5759", "#FFFFFF"}
+    allowed = {"#5858F8", "#9CD83C", "#B1EC52", "#FCBC48", "#5FC9E5", "#4D5759", "#FFFFFF"}
     built = yearly_chart_figures(example_orgs(), example_financials())
     for _title, _unit, figure in built:
         color = figure.data[0].marker.color

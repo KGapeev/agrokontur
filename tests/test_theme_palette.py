@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "src" / "agrokontur" / "ui"
 # Палитра раздела 8 плюс производные токены docs/team/design-brief-redesign.md.
 # Фиолетовый #9430FC только как зарезервированная переменная, не на кнопках и метках.
+# Пять цветов темы (config.toml и граница) и цвета меток карты. Производные hex и фиолетовый убраны.
 ALLOWED = {
     "f6f7f4",
     "ffffff",
@@ -16,28 +17,10 @@ ALLOWED = {
     "4d5759",
     "b1ec52",
     "e4e4e4",
-    "15408b",
     "9cd83c",
     "5858f8",
     "5fc9e5",
     "fcbc48",
-    "9430fc",
-    "666f70",
-    "8b9293",
-    "a6e247",
-    "f4fce7",
-    "eefbd9",
-    "e0f7ba",
-    "4f7f0f",
-    "4747d6",
-    "f5f5ff",
-    "ebebfe",
-    "fef2da",
-    "9a6400",
-    "e2f5fa",
-    "237f99",
-    "f1f2f2",
-    "e6e7e8",
 }
 ALLOWED_RGBA = {
     (0.0, 0.0, 0.0, 0.0),
@@ -100,7 +83,7 @@ def test_no_new_color_functions():
 
 def test_purple_stays_off_buttons_markers_and_charts():
     css = (UI / "theme.css").read_text(encoding="utf-8").lower()
-    assert css.count("9430fc") == 1
+    assert "9430fc" not in css
     blob = "\n".join(
         path.read_text(encoding="utf-8").lower()
         for path in (

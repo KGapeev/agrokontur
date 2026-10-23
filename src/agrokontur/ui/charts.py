@@ -8,7 +8,7 @@ from decimal import Decimal
 import plotly.graph_objects as go
 import streamlit as st
 
-from agrokontur.domain.indicators import BY_CODE, INDICATORS, SNAPSHOT_YEAR, series
+from agrokontur.domain.indicators import BY_CODE, SNAPSHOT_YEAR, hidden_by_flags, series
 from agrokontur.domain.models import MoneyCell, Org
 from agrokontur.domain.money import format_millions
 
@@ -17,10 +17,10 @@ NO_DATA = "нет данных"
 GAP = "нет значения"
 
 _INDIGO = "#5858F8"
-_LIME = "#4F7F0F"
-_LIME_NEG = "#9A6400"
+_LIME = "#9CD83C"
+_LIME_NEG = "#FCBC48"
 _CYAN = "#5FC9E5"
-_CYAN_LINE = "#237F99"
+_CYAN_LINE = "#4D5759"
 _INK = "#4D5759"
 _GRID = "rgba(77,87,89,.12)"
 _BAR = {
@@ -60,48 +60,49 @@ def chart_codes(
 ) -> list[str]:
     keys = {key for org in orgs if org.type == "company" and (key := _money_key(org))}
     present = {cell.indicator for cell in financials if cell.inn in keys}
-    hidden = set()
-    if not show_revenue:
-        hidden.add("revenue")
-    if not show_profit:
-        hidden.add("profit")
-    if not show_headcount:
-        hidden.add("headcount")
-    ordered = [item.code for item in INDICATORS if item.code in present and item.code not in hidden]
-    unknown = sorted(code for code in present if code not in BY_CODE and code not in hidden)
+    hidden = hidden_by_flags(
+        show_revenue=show_revenue,
+        show_profit=show_profit,
+        show_headcount=show_headcount,
+    )
+    ordered = [item.code for item in BY_CODE.values() if item.code in present and item.code not in hidden]
+    ordered.sort(key=lambda code: BY_CODE[code].ord)
+    unknown = [] if not show_revenue else sorted(code for code in present if code not in BY_CODE and code not in hidden)
     return ordered + unknown
 
 
-def _org_row(org: Org) -> tuple:
-    return (org.row_id, org.type, org.inn or "", bool(org.accepted_without_inn), bool(org.revenue_sign_confirmed))
+def chart_cache_key(
+    version_id: int,
+    orgs: list[Org],
+    financials: list[MoneyCell],
+    *,
+    show_revenue: bool,
+    show_profit: bool,
+    show_headcount: bool,
+    codes: tuple[str, ...],
+    years: tuple[int, ...],
+) -> tuple:
+    """Ключ кэша: версия, состав среза и флаги. Суммы ячеек в ключ не входят."""
+
+    return (
+        int(version_id),
+        tuple(org.row_id for org in orgs),
+        int(bool(show_revenue)),
+        int(bool(show_profit)),
+        int(bool(show_headcount)),
+        codes,
+        years,
+        len(financials),
+    )
 
 
-def _cell_row(cell: MoneyCell) -> tuple:
-    return (cell.inn, cell.indicator, int(cell.year), float(cell.amount))
+_PAYLOADS: dict[tuple, tuple] = {}
 
 
 @st.cache_data(show_spinner=False)
-def _cached_points(
-    org_rows: tuple[tuple, ...],
-    cell_rows: tuple[tuple, ...],
-    codes: tuple[str, ...],
-    years: tuple[int, ...],
-) -> dict[str, tuple]:
-    orgs = [
-        Org(
-            row_id=row_id,
-            type=type_,
-            name="",
-            address="",
-            status="",
-            inn=inn or None,
-            accepted_without_inn=accepted,
-            revenue_sign_confirmed=confirmed_flag,
-        )
-        for row_id, type_, inn, accepted, confirmed_flag in org_rows
-    ]
-    cells = [MoneyCell(inn, indicator, year, amount) for inn, indicator, year, amount in cell_rows]
-    confirmed = {inn for _row_id, _type, inn, _accepted, flag in org_rows if flag and inn}
+def _cached_points(key: tuple) -> dict[str, tuple]:
+    orgs, cells, codes, years = _PAYLOADS[key]
+    confirmed = {org.inn for org in orgs if org.revenue_sign_confirmed and org.inn}
     packed: dict[str, tuple] = {}
     for code in codes:
         points = series(orgs, cells, code, years or None, confirmed or None)
@@ -236,6 +237,7 @@ def yearly_chart_figures(
     show_revenue: bool = True,
     show_profit: bool = True,
     show_headcount: bool = True,
+    version_id: int = 0,
 ) -> str | list[tuple[str, str, go.Figure]]:
     """Фигуры по показателям среза. Пустой реестр — текст, а не исключение."""
 
@@ -251,12 +253,21 @@ def yearly_chart_figures(
     years = chart_years(orgs, financials)
     if not codes:
         return NO_DATA
-    packed = _cached_points(
-        tuple(_org_row(org) for org in orgs),
-        tuple(_cell_row(cell) for cell in financials),
-        tuple(codes),
-        tuple(years),
+    key = chart_cache_key(
+        version_id,
+        orgs,
+        financials,
+        show_revenue=show_revenue,
+        show_profit=show_profit,
+        show_headcount=show_headcount,
+        codes=tuple(codes),
+        years=tuple(years),
     )
+    _PAYLOADS[key] = (orgs, financials, tuple(codes), tuple(years))
+    try:
+        packed = _cached_points(key)
+    finally:
+        _PAYLOADS.pop(key, None)
     figures = []
     for code in codes:
         unit = _unit(code)
@@ -273,6 +284,7 @@ def render_yearly_charts(
     show_revenue: bool = True,
     show_profit: bool = True,
     show_headcount: bool = True,
+    version_id: int = 0,
 ) -> None:
     st.markdown("**Показатели по годам**")
     built = yearly_chart_figures(
@@ -281,6 +293,7 @@ def render_yearly_charts(
         show_revenue=show_revenue,
         show_profit=show_profit,
         show_headcount=show_headcount,
+        version_id=version_id,
     )
     if isinstance(built, str):
         st.markdown(
@@ -297,4 +310,4 @@ def render_yearly_charts(
             with column:
                 st.markdown(f"**{title}**")
                 st.caption(unit)
-                st.plotly_chart(figure, use_container_width=True, config={"displayModeBar": False})
+                st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})

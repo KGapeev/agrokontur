@@ -17,6 +17,6 @@ font = "sans serif"
 baseRadius = "0.75rem"
 borderColor = "#E4E4E4"
 dataframeBorderColor = "#E4E4E4"
-dataframeHeaderBackgroundColor = "#F1F2F2"
+dataframeHeaderBackgroundColor = "#F6F7F4"
 baseFontSize = 15
 headingFontWeights = [700, 700, 700, 700, 700, 700]

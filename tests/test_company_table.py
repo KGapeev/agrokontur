@@ -123,6 +123,31 @@ def test_sample_only_row_keeps_its_own_figure_and_empty_inn():
     assert records[0]["Статус"].startswith("метки нет")
 
 
+def test_last_year_follows_each_company_like_the_header():
+    companies = [org for org in example_orgs() if org.type == "company"]
+    _ordered, records = org_table_records(companies, example_financials(), company=True)
+    by_name = {row["Наименование"]: row for row in records}
+    assert by_name["Гамма"]["Выручка, млн руб."] == format_millions(40_000_000)
+    assert by_name["Гамма"]["Год выручки"] == "2023"
+    assert by_name["Гамма"]["Участие"] == "учтена"
+    assert by_name["Альфа"]["Год выручки"] == "2024"
+    hidden, hidden_rows = org_table_records(
+        companies,
+        example_financials(),
+        year=2024,
+        company=True,
+        show_revenue=False,
+    )
+    assert hidden
+    assert "Выручка, млн руб." not in hidden_rows[0]
+    assert "Участие" not in hidden_rows[0]
+    assert "Чистая прибыль (убыток), млн руб." in hidden_rows[0]
+    card = build_org_card(companies[0], example_financials(), show_revenue=False)
+    assert all("Выручка" not in line.label for line in card.lines)
+    if card.grid is not None:
+        assert all("Выручка" not in title for title, _values in card.grid.rows)
+
+
 def test_dialog_and_flyto_are_wired():
     screen = (ROOT / "src" / "agrokontur" / "ui" / "screen.py").read_text(encoding="utf-8")
     html = (ROOT / "src" / "agrokontur" / "ui" / "map_component" / "frontend" / "index.html").read_text(encoding="utf-8")

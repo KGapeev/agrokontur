@@ -49,7 +49,6 @@ def company_filter_active(filters: Filters) -> bool:
             filters.profit_filled,
             filters.headcount_min is not None,
             filters.headcount_max is not None,
-            filters.sample_only,
             bool(filters.activities),
             bool(filters.point_marks),
         )

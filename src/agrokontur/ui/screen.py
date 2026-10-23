@@ -12,13 +12,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from agrokontur.auth.service import ROLES, authenticate, create_user, disable_user, list_users
-from agrokontur.config import basemap_mode, data_dir, tile_port
+from agrokontur.auth.service import ROLES, authenticate, clear_lock, create_user, disable_user, list_locks, list_users
+from agrokontur.config import basemap_mode, data_dir, db_path, tile_port
 from agrokontur.domain.metrics import top_companies
 from agrokontur.domain.populations import populations
 from agrokontur.domain.status import label
 from agrokontur.domain.territory import coordinate_ok
-from agrokontur.export.book import build_workbook, moscow_stamp
+from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
 from agrokontur.geo.contours import UNAPPROVED, catalog
 from agrokontur.ingest.place import attach_contours, refresh_status
 from agrokontur.ingest.publish import (
@@ -31,8 +31,9 @@ from agrokontur.ingest.publish import (
     set_decision,
 )
 from agrokontur.ingest.reader import LoadOptions, read_frame, read_table, save_upload
-from agrokontur.journal.log import write_event
-from agrokontur.storage.db import apply_sample_flags, current_version, load_company_attrs, load_orgs, save_rows
+from agrokontur.journal.log import list_events, write_event
+from agrokontur.storage.db import apply_sample_flags, current_version, load_orgs, save_rows
+from agrokontur.ui.cache import cached_company_attrs
 from agrokontur.ui.charts import render_yearly_charts
 from agrokontur.ui.map_component import agrokontur_map
 from agrokontur.ui.state import DEFAULTS, apply_marker
@@ -46,7 +47,6 @@ from agrokontur.ui.view import (
     org_table_records,
     parse_bound,
     resolve_territory,
-    table_year,
     unit_label,
 )
 
@@ -117,6 +117,7 @@ def _consume_reset() -> None:
     # Новый ключ виджета, чтобы браузер не вернул прежнее «выключено».
     st.session_state.layer_epoch += 1
     st.session_state.selected = ""
+    st.session_state.pop("sample_version", None)
 
 
 def _layer_key(name: str) -> str:
@@ -235,7 +236,7 @@ def _login(conn: sqlite3.Connection) -> None:
 
 
 def _admin(conn: sqlite3.Connection, user) -> None:
-    _topbar(None, user, show_reset=False)
+    _topbar(None, user, False, conn)
     st.subheader("Учётные записи")
     st.caption("Администратор доступа карту и реестр не открывает.")
     rows = list_users(conn)
@@ -273,12 +274,58 @@ def _admin(conn: sqlite3.Connection, user) -> None:
     if active:
         target = st.selectbox("Отключить", active)
         if st.button("Отключить"):
-            disable_user(conn, target)
+            disable_user(conn, target, actor=user.login)
             conn.commit()
             st.rerun()
+    locks = list_locks(conn)
+    st.subheader("Блокировки входа")
+    if locks:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Учётная запись": row["login"],
+                        "Неудачи в окне": row["failures"],
+                        "Заперта до": row["locked_until"] or "",
+                    }
+                    for row in locks
+                ]
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+        target_lock = st.selectbox("Снять блокировку", [row["login"] for row in locks])
+        if st.button("Снять блокировку"):
+            clear_lock(conn, target_lock, actor=user.login)
+            conn.commit()
+            st.rerun()
+    else:
+        st.caption("Сейчас ни одна учётная запись не в окне неудач.")
+    st.subheader("Журнал")
+    events = list_events(conn)
+    if events:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Время UTC": row["at_utc"],
+                        "Учётная запись": row["login"],
+                        "Событие": row["event_type"],
+                        "Версия": row["version_id"] or "",
+                        "Строка": row["row_id"] or "",
+                        "Результат": row["result"] or "",
+                    }
+                    for row in events
+                ]
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+    else:
+        st.caption("Журнал пуст.")
 
 
-def _topbar(meta, user, show_reset: bool) -> None:
+def _topbar(meta, user, show_reset: bool, conn) -> None:
     brand, actions = st.columns([2, 3])
     with brand:
         st.markdown(
@@ -304,6 +351,8 @@ def _topbar(meta, user, show_reset: bool) -> None:
                 st.rerun()
         with buttons[2]:
             if st.button("Выйти", key="logout"):
+                write_event(conn, user.login, "logout", result="выход")
+                conn.commit()
                 st.session_state.user = None
                 st.rerun()
 
@@ -331,7 +380,7 @@ def _shell(conn: sqlite3.Connection, user) -> None:
     meta = None
     if st.session_state.version_id:
         meta = conn.execute("SELECT * FROM version WHERE id=?", (st.session_state.version_id,)).fetchone()
-    _topbar(meta, user, show_reset=True)
+    _topbar(meta, user, True, conn)
     _version_banner(conn)
     page = "Карта"
     if user.role in VERSION_ROLES:
@@ -366,8 +415,9 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
         st.error("Справочник контуров не собран.")
         return
     orgs, financials = load_orgs(conn, int(meta["id"]))
-    attrs = load_company_attrs(conn, int(meta["id"]))
+    attrs = cached_company_attrs(str(db_path()), int(meta["id"]))
     apply_sample_flags(orgs, attrs)
+    _sync_sample(int(meta["id"]), _version_has_sample(attrs))
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
     district_code, subject_code, settlement_code = _territory_widgets(book)
@@ -385,7 +435,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
             _checkbox("Вузы", "type_vuz", True)
             _checkbox("Компании", "type_company", True)
             _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
-            filters, filter_error = _filter_widgets(base, financials, meta)
+            filters, filter_error = _filter_widgets(base, financials, meta, _version_has_sample(attrs))
             if filter_error:
                 st.error(filter_error)
     view = build_slice(
@@ -404,9 +454,9 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     with right:
         _draw_map(view)
     _org_dialog_if_selected(view, orgs, financials, attrs)
-    _metrics(view, financials)
+    _metrics(view, financials, int(meta["id"]))
     _signals(view)
-    _tables(view, financials, attrs)
+    _tables(view, financials, attrs, conn, user, meta)
     _exports(conn, user, meta, view, financials)
 
 
@@ -447,7 +497,20 @@ def _territory_widgets(book):
     return district_code, subject_code, settlement_code
 
 
-def _filter_widgets(base, financials, meta):
+def _version_has_sample(attrs) -> bool:
+    return any(item.title == "Выборка" and (item.value or "").strip().casefold() == "да" for item in attrs)
+
+
+def _sync_sample(version_id: int, has_sample: bool) -> None:
+    """Включён только у версии с меткой выборки. Сброс забывает выбор и берёт это правило заново."""
+
+    token = (int(version_id), bool(has_sample))
+    if st.session_state.get("sample_version") != token:
+        st.session_state.sample_version = token
+        st.session_state.sample_only = bool(has_sample)
+
+
+def _filter_widgets(base, financials, meta, has_sample: bool):
     st.text_input("Поиск", key="search", placeholder="Название, адрес или ИНН")
     education = [org for org in base.territorial if org.type in {"suz", "vuz"}]
     with st.expander("Образование"):
@@ -476,21 +539,32 @@ def _filter_widgets(base, financials, meta):
         "branch": st.session_state.branch,
         "profit_only_negative": st.session_state.profit_negative,
         "profit_filled": st.session_state.profit_filled,
-        "sample_only": bool(st.session_state.get("sample_only", True)),
     }
     error = ""
     year = None
-    if meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"]:
-        years = sorted({cell.year for cell in financials if cell.year})
-        choices = ["последний год"] + [str(item) for item in years]
-        if st.session_state.year_choice not in choices:
-            st.session_state.year_choice = "последний год"
-        st.segmented_control("Год показателя", choices, key="year_choice", width="stretch")
-        chosen = st.session_state.get("year_choice") or "последний год"
-        if chosen != "последний год":
-            year = int(chosen)
-        with st.expander("Компании"):
+    money_on = bool(meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"])
+    year_col, sample_col = st.columns([2, 1])
+    with year_col:
+        if money_on:
+            years = sorted({cell.year for cell in financials if cell.year})
+            choices = ["последний год"] + [str(item) for item in years]
+            if st.session_state.year_choice not in choices:
+                st.session_state.year_choice = "последний год"
+            st.segmented_control("Год показателя", choices, key="year_choice", width="stretch")
+            chosen = st.session_state.get("year_choice") or "последний год"
+            if chosen != "последний год":
+                year = int(chosen)
+        else:
+            st.caption("Год показателя скрыт: в версии выключены выручка, прибыль и численность.")
+    with sample_col:
+        if has_sample:
             st.checkbox("Только выборка из нового файла", key="sample_only")
+        else:
+            st.session_state.sample_only = False
+            st.caption("В этой версии нет метки выборки. Переключатель выключен, компании не скрываются.")
+    values["sample_only"] = bool(st.session_state.get("sample_only", False))
+    if money_on:
+        with st.expander("Компании"):
             if meta["show_revenue"]:
                 st.text_input("Выручка от, млн руб.", key="rev_min")
                 st.text_input("Выручка до, млн руб.", key="rev_max")
@@ -558,9 +632,9 @@ def _dismiss_card() -> None:
 def _org_dialog(card) -> None:
     st.markdown(f"**{html.escape(card.name)}**")
     for line in card.lines:
-        st.write(f"{line.label}: {line.value}")
+        st.text(f"{line.label}: {line.value}")
     if card.capital:
-        st.write(f"Уставный капитал, руб.: {card.capital}")
+        st.text(f"Уставный капитал, руб.: {card.capital}")
     if card.grid is not None and card.grid.rows:
         st.markdown("**Показатели по годам**")
         st.caption("Прочерк — нет значения за этот год, не ноль.")
@@ -594,11 +668,14 @@ def _org_dialog_if_selected(view, orgs, financials, attrs) -> None:
         neighbors,
         registry=view.pops.registry,
         year=view.filters.year,
+        show_revenue=view.header.show_revenue,
+        show_profit=view.header.show_profit,
+        show_headcount=view.header.show_headcount,
     )
     _org_dialog(card)
 
 
-def _metrics(view, financials) -> None:
+def _metrics(view, financials, version_id: int) -> None:
     header = view.header
     cards = [
         _card("СУЗы", str(header.suz_map), f"на карте · в реестре {header.suz_registry}", "suz"),
@@ -619,7 +696,14 @@ def _metrics(view, financials) -> None:
     if money:
         st.markdown('<div class="ak-grid ak-grid--money">' + "".join(money) + "</div>", unsafe_allow_html=True)
     _company_chart(view)
-    render_yearly_charts(view.pops.registry, financials, show_revenue=view.header.show_revenue, show_profit=view.header.show_profit, show_headcount=view.header.show_headcount)
+    render_yearly_charts(
+        view.pops.registry,
+        financials,
+        show_revenue=view.header.show_revenue,
+        show_profit=view.header.show_profit,
+        show_headcount=view.header.show_headcount,
+        version_id=version_id,
+    )
 
 
 def _company_chart(view) -> None:
@@ -654,7 +738,7 @@ def _company_chart(view) -> None:
         xaxis={"title": "компаний в реестре", "gridcolor": "#E4E4E4", "zeroline": False},
         yaxis={"showgrid": False},
     )
-    st.plotly_chart(figure, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
     st.caption(
         f"Столбцы складываются в {len(rows)} — это компании реестра в текущем срезе. "
         f"На карте из них {view.header.company_map}. "
@@ -675,23 +759,30 @@ def _signals(view) -> None:
         st.markdown(f'<div class="ak-card ak-signal">{html.escape(item.text)}</div>', unsafe_allow_html=True)
 
 
-def _tables(view, financials, attrs) -> None:
+def _tables(view, financials, attrs, conn, user, meta) -> None:
     tabs = st.tabs(["СУЗы", "Вузы", "Компании", "Территории", "Качество адресов"])
     with tabs[0]:
-        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view, financials, attrs)
+        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view, financials, attrs, conn, user, meta)
     with tabs[1]:
-        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view, financials, attrs)
+        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view, financials, attrs, conn, user, meta)
     with tabs[2]:
-        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, attrs)
+        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, attrs, conn, user, meta)
     with tabs[3]:
         _territory_table(view)
     with tabs[4]:
         if view.pops.unmatched:
             st.caption(f"Без субъекта, видно только по России: {len(view.pops.unmatched)}")
-        _org_table(view.pops.quality, "quality", False, view, financials, attrs)
+        _org_table(view.pops.quality, "quality", False, view, financials, attrs, conn, user, meta)
 
 
-def _org_table(rows, key: str, company: bool, view, financials, attrs) -> None:
+def _csv_bytes(frame: pd.DataFrame) -> bytes:
+    copied = frame.copy()
+    for name in copied.columns:
+        copied[name] = [quote_formula(item) if isinstance(item, str) else item for item in copied[name].tolist()]
+    return copied.to_csv(index=False).encode("utf-8-sig")
+
+
+def _org_table(rows, key: str, company: bool, view, financials, attrs, conn, user, meta) -> None:
     if not rows:
         _empty("В срезе нет строк", "Смягчите фильтр или выберите другую территорию.")
         return
@@ -701,16 +792,24 @@ def _org_table(rows, key: str, company: bool, view, financials, attrs) -> None:
         attrs,
         year=view.filters.year,
         company=company,
+        show_revenue=view.header.show_revenue,
+        show_profit=view.header.show_profit,
+        show_headcount=view.header.show_headcount,
     )
     frame = pd.DataFrame(records)
     columns = list(frame.columns)
     chosen = st.multiselect("Колонки", columns, default=columns, key=f"cols-{key}-{view.fit_token}")
     shown = frame[chosen] if chosen else frame
     if company:
-        shown_year = table_year(financials, view.filters.year)
-        if shown_year is not None:
+        if view.filters.year is None:
             st.caption(
-                f"Числовые колонки — за {shown_year} год. Пустая ячейка значит «нет значения», не ноль. "
+                "Числовые колонки — последний год каждой компании, тот же, что в шапке. "
+                "Пустая ячейка значит «нет значения», не ноль. "
+                "Компании отсортированы по выручке, пустые внизу."
+            )
+        else:
+            st.caption(
+                f"Числовые колонки — за {view.filters.year} год. Пустая ячейка значит «нет значения», не ноль. "
                 "Компании отсортированы по выручке, пустые внизу."
             )
     event = st.dataframe(
@@ -722,13 +821,15 @@ def _org_table(rows, key: str, company: bool, view, financials, attrs) -> None:
         key=f"table-{key}-{view.fit_token}",
     )
     csv_name = "agrokontur-kompanii.csv" if company else f"agrokontur-{key}.csv"
-    st.download_button(
+    if st.download_button(
         "Таблица CSV",
-        data=shown.to_csv(index=False).encode("utf-8-sig"),
+        data=_csv_bytes(shown),
         file_name=csv_name,
         mime="text/csv",
         key=f"csv-{key}-{view.fit_token}",
-    )
+    ):
+        write_event(conn, user.login, "export_csv", int(meta["id"]), result="csv")
+        conn.commit()
     picked = _picked(event)
     if not picked or picked[0] >= len(ordered):
         return
@@ -882,6 +983,7 @@ def _upload(conn: sqlite3.Connection, user) -> None:
             result.show_headcount,
         )
         save_rows(conn, version_id, result.orgs, result.financials)
+        write_event(conn, user.login, "upload", version_id, result="черновик")
         conn.commit()
         stored = st.session_state.pop("upload_path", "")
         if stored:

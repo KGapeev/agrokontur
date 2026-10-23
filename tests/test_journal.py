@@ -43,11 +43,17 @@ def test_login_failed_for_wrong_password_unknown_and_disabled(tmp_path):
     assert authenticate(conn, "qa_off", "secret-qa") is None
     user = authenticate(conn, "qa_tmp", "secret-qa")
     assert user is not None and user.login == "qa_tmp"
-    rows = conn.execute("SELECT login, event_type, result FROM journal ORDER BY id").fetchall()
-    assert [row["login"] for row in rows] == ["qa_tmp", "qa_missing", "qa_off"]
-    assert {row["event_type"] for row in rows} == {"login_failed"}
-    assert all(row["result"] == "отказ" for row in rows)
+    rows = conn.execute(
+        "SELECT login, event_type, result FROM journal WHERE event_type LIKE 'login_%' ORDER BY id"
+    ).fetchall()
+    assert [row["login"] for row in rows] == ["qa_tmp", "qa_missing", "qa_off", "qa_tmp"]
+    assert [row["event_type"] for row in rows] == ["login_failed", "login_failed", "login_failed", "login_ok"]
+    assert [row["result"] for row in rows] == ["отказ", "отказ", "отказ", "вход"]
     assert all("secret" not in (row["result"] or "") for row in rows)
+    assert conn.execute("SELECT 1 FROM auth_guard WHERE login='qa_missing'").fetchone() is None
+    assert authenticate(conn, "a" * 100_000, "secret-qa") is None
+    assert conn.execute("SELECT login FROM journal WHERE length(login) > 64").fetchall() == []
+    assert conn.execute("SELECT 1 FROM auth_guard WHERE length(login) > 64").fetchone() is None
 
 
 def test_publish_and_rollback_write_events(tmp_path):

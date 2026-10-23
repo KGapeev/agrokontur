@@ -122,12 +122,25 @@ def test_money_bound_parsing():
 
 
 def test_filters_from_defaults_equals_empty_filters():
-    # Переключатель в сбросе включён. В Filters() он выключен, чтобы эталон без метки выборки не пропал.
-    assert filters_from(DEFAULTS, None) == Filters(sample_only=True)
+    # Сброс не включает выборку: её включает только версия с меткой «Выборка».
+    assert filters_from(DEFAULTS, None) == Filters()
 
 
 def test_company_filter_active_detects_year_only():
     assert company_filter_active(Filters(year=2024))
+
+
+def test_sample_only_does_not_hide_education():
+    assert company_filter_active(Filters(sample_only=True)) is False
+    pops = populations(
+        example_orgs(),
+        Selection(subject_codes={"example-krai"}),
+        Filters(hide_others=True, sample_only=True),
+        example_financials(),
+    )
+    kinds = {org.type for org in pops.registry}
+    assert "suz" in kinds
+    assert "vuz" in kinds
 
 
 def test_hide_others_with_company_filters():

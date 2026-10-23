@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
-from agrokontur.domain.indicators import BY_CODE, INDICATORS, SNAPSHOT_YEAR
+from agrokontur.domain.indicators import BY_CODE, INDICATORS, SNAPSHOT_YEAR, hidden_by_flags
 from agrokontur.domain.metrics import Header, build_header
 from agrokontur.domain.models import CompanyAttr, Filters, MoneyCell, Org, Selection
 from agrokontur.domain.money import PART_CONFLICT, aggregate, format_millions
@@ -306,12 +306,10 @@ def visible_org_fields() -> list[str]:
 
 
 def table_year(financials: list[MoneyCell], year: int | None) -> int | None:
-    """Год колонок таблицы: выбранный фильтром либо последний год в данных, без снимка капитала."""
+    """Явный год фильтра. None — последний год каждой организации, как в aggregate."""
 
-    if year is not None:
-        return year
-    found = [cell.year for cell in financials if cell.year and cell.year != SNAPSHOT_YEAR]
-    return max(found) if found else None
+    del financials
+    return year
 
 
 def _decimal(amount: float | Decimal) -> Decimal:
@@ -449,6 +447,68 @@ def _indicator_columns(financials: list[MoneyCell]) -> list[str]:
     return ordered + unknown
 
 
+def _visible_codes(
+    financials: list[MoneyCell],
+    *,
+    show_revenue: bool,
+    show_profit: bool,
+    show_headcount: bool,
+) -> list[str]:
+    hidden = hidden_by_flags(
+        show_revenue=show_revenue,
+        show_profit=show_profit,
+        show_headcount=show_headcount,
+    )
+    codes = []
+    for code in _indicator_columns(financials):
+        if code in hidden:
+            continue
+        if code not in BY_CODE and not show_revenue:
+            continue
+        codes.append(code)
+    return codes
+
+
+def _grouped_years(
+    index: dict[tuple[str, str, int], set[Decimal]],
+) -> dict[tuple[str, str], dict[int, set[Decimal]]]:
+    grouped: dict[tuple[str, str], dict[int, set[Decimal]]] = {}
+    for (key, code, item_year), amounts in index.items():
+        grouped.setdefault((key, code), {})[item_year] = amounts
+    return grouped
+
+
+def _resolve_display(
+    grouped: dict[tuple[str, str], dict[int, set[Decimal]]],
+    org: Org,
+    code: str,
+    year: int | None,
+) -> tuple[int | None, set[Decimal] | None]:
+    """Явный год или последний год ключа. Конфликт любого года не подменяет другой год."""
+
+    key = _money_key(org)
+    if key is None:
+        return None, None
+    by_year = grouped.get((key, code), {})
+    if year is not None:
+        return year, by_year.get(year)
+    yearly = {item_year: amounts for item_year, amounts in by_year.items() if item_year != SNAPSHOT_YEAR}
+    if not yearly:
+        return None, None
+    if any(len(amounts) > 1 for amounts in yearly.values()):
+        return None, {Decimal(0), Decimal(1)}
+    chosen = max(yearly)
+    return chosen, yearly[chosen]
+
+
+def _format_amounts(code: str, amounts: set[Decimal] | None) -> str:
+    if not amounts:
+        return ""
+    if len(amounts) > 1:
+        return PART_CONFLICT
+    return _format_indicator(code, next(iter(amounts)))
+
+
 def org_table_records(
     rows: list[Org],
     financials: list[MoneyCell] | None = None,
@@ -456,22 +516,36 @@ def org_table_records(
     *,
     year: int | None = None,
     company: bool = False,
+    show_revenue: bool = True,
+    show_profit: bool = True,
+    show_headcount: bool = True,
 ) -> tuple[list[Org], list[dict[str, str]]]:
     """Строки таблицы и словари колонок. Пустая ячейка показателя — пустая строка, не ноль."""
 
     cells = list(financials or [])
     index = _cell_index(cells)
+    grouped = _grouped_years(index)
     shown_year = table_year(cells, year)
     ordered = list(rows)
     if company:
-        ordered.sort(key=lambda org: _revenue_sort_key(org, index, shown_year))
+        ordered.sort(key=lambda org: _revenue_sort_key(org, grouped, shown_year))
     row_ids = {org.row_id for org in ordered}
-    codes = _indicator_columns(cells) if company else []
+    codes = (
+        _visible_codes(
+            cells,
+            show_revenue=show_revenue,
+            show_profit=show_profit,
+            show_headcount=show_headcount,
+        )
+        if company
+        else []
+    )
     indicator_titles = [(BY_CODE[code].title_ru if code in BY_CODE else code) for code in codes]
-    used = set(ORG_COLUMN_TITLES.values()) | {STATUS_COLUMN, PARTICIPATION_COLUMN, *indicator_titles}
+    year_column = "Год выручки" if company and show_revenue and shown_year is None else ""
+    used = set(ORG_COLUMN_TITLES.values()) | {STATUS_COLUMN, PARTICIPATION_COLUMN, year_column, *indicator_titles}
     attr_by_row, attr_titles = _attr_columns(list(attrs or []), row_ids, used)
     participation: dict[str, str] = {}
-    if company:
+    if company and show_revenue:
         participation = aggregate(ordered, cells, "revenue", shown_year).participation
     records: list[dict[str, str]] = []
     for org in ordered:
@@ -483,22 +557,31 @@ def org_table_records(
         for title in attr_titles:
             record[title] = extra.get(title, "")
         if company:
+            revenue_year = None
             for code in codes:
                 spec = BY_CODE.get(code)
                 title = spec.title_ru if spec else code
-                item_year = SNAPSHOT_YEAR if spec is not None and not spec.yearly else shown_year
-                record[title] = _indicator_text(index, org, code, item_year, missing="")
-            record[PARTICIPATION_COLUMN] = participation.get(org.row_id, "")
+                if spec is not None and not spec.yearly:
+                    record[title] = _format_amounts(code, _amounts(index, org, code, SNAPSHOT_YEAR))
+                    continue
+                item_year, amounts = _resolve_display(grouped, org, code, shown_year)
+                record[title] = _format_amounts(code, amounts)
+                if code == "revenue":
+                    revenue_year = item_year
+            if year_column:
+                record[year_column] = "" if revenue_year is None else str(revenue_year)
+            if show_revenue:
+                record[PARTICIPATION_COLUMN] = participation.get(org.row_id, "")
         records.append(record)
     return ordered, records
 
 
 def _revenue_sort_key(
     org: Org,
-    index: dict[tuple[str, str, int], set[Decimal]],
+    grouped: dict[tuple[str, str], dict[int, set[Decimal]]],
     year: int | None,
 ) -> tuple:
-    amounts = _amounts(index, org, "revenue", year)
+    _item_year, amounts = _resolve_display(grouped, org, "revenue", year)
     if not amounts or len(amounts) != 1:
         return (1, Decimal(0), org.name, org.row_id)
     return (0, -next(iter(amounts)), org.name, org.row_id)
@@ -524,6 +607,9 @@ def build_org_card(
     *,
     registry: list[Org] | None = None,
     year: int | None = None,
+    show_revenue: bool = True,
+    show_profit: bool = True,
+    show_headcount: bool = True,
 ) -> OrgCard:
     """Карточка: непустые поля и сетка лет. Пустой год — «—», не ноль. У образования сетки нет."""
 
@@ -556,7 +642,12 @@ def build_org_card(
         years = _org_years(index, org)
         codes = [
             code
-            for code in _indicator_columns(cells)
+            for code in _visible_codes(
+                cells,
+                show_revenue=show_revenue,
+                show_profit=show_profit,
+                show_headcount=show_headcount,
+            )
             if BY_CODE.get(code) is None or BY_CODE[code].yearly
         ]
         rows = [
@@ -568,13 +659,13 @@ def build_org_card(
         ]
         if years and rows:
             grid = YearGrid(years, rows)
-        capital_spec = BY_CODE.get("capital")
-        if capital_spec is not None:
+        if show_revenue and BY_CODE.get("capital") is not None:
             capital = _indicator_text(index, org, "capital", SNAPSHOT_YEAR, missing="")
         shown_year = table_year(cells, year)
-        part = aggregate(registry or [org], cells, "revenue", shown_year).participation.get(org.row_id, "")
-        if part:
-            lines.append(CardLine(PARTICIPATION_COLUMN, part))
+        if show_revenue:
+            part = aggregate(registry or [org], cells, "revenue", shown_year).participation.get(org.row_id, "")
+            if part:
+                lines.append(CardLine(PARTICIPATION_COLUMN, part))
     return OrgCard(
         name=org.name,
         lines=lines,
