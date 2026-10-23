@@ -31,7 +31,7 @@
   </div>
   <script src="maplibre-gl.js?v=2"></script>
   <script>
-    const state = { map: null, fit: null, basemap: null, ready: false, spec: null };
+    const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "" };
     const empty = { type: "FeatureCollection", features: [] };
     const blankStyle = {
       version: 8,
@@ -189,6 +189,31 @@
         state.fit = spec.fit_token;
         doFit(spec);
       }
+      flyToRow(spec);
+    }
+
+    function flyToRow(spec) {
+      const id = (spec && spec.selected) || "";
+      if (!id) {
+        state.flew = "";
+        return;
+      }
+      if (id === state.flew || !state.map) return;
+      const kinds = ["company", "vuz", "suz"];
+      for (let i = 0; i < kinds.length; i += 1) {
+        const features = ((spec.points && spec.points[kinds[i]]) || empty).features || [];
+        for (let j = 0; j < features.length; j += 1) {
+          const feature = features[j];
+          if (!feature.properties || feature.properties.row_id !== id) continue;
+          state.flew = id;
+          state.map.flyTo({
+            center: feature.geometry.coordinates,
+            zoom: Math.max(state.map.getZoom(), 14),
+            essential: true
+          });
+          return;
+        }
+      }
     }
 
     function styleOf(spec) {
@@ -209,6 +234,7 @@
         state.map = null;
         state.ready = false;
         state.fit = null;
+        state.flew = "";
       }
       state.basemap = spec.basemap;
       state.fellBack = false;

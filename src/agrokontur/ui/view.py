@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
+from agrokontur.domain.indicators import BY_CODE, INDICATORS, SNAPSHOT_YEAR
 from agrokontur.domain.metrics import Header, build_header
-from agrokontur.domain.models import Filters, MoneyCell, Org, Selection
+from agrokontur.domain.models import CompanyAttr, Filters, MoneyCell, Org, Selection
+from agrokontur.domain.money import PART_CONFLICT, aggregate, format_millions
 from agrokontur.domain.populations import Populations, company_filter_active, education_filter_active, populations
+from agrokontur.domain.status import label as status_label
 from agrokontur.geo.contours import Catalog, outline_and_mask
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -201,6 +204,384 @@ def _points(rows: list[Org]) -> dict[str, dict]:
 def _digest(rows: list[Org]) -> str:
     body = "|".join(f"{org.row_id}:{org.lat}:{org.lon}" for org in rows)
     return hashlib.sha1(body.encode()).hexdigest()[:12]
+
+
+# Служебные поля Org в таблицу не выходят. Статус показывается ярлыком, не кодом.
+HIDDEN_ORG_FIELDS = frozenset(
+    {
+        "row_id",
+        "status",
+        "exclude_reason",
+        "revenue_sign_confirmed",
+        "parent_row_id",
+        "settlement_code",
+        "subject_code",
+    }
+)
+
+ORG_COLUMN_TITLES = {
+    "name": "Наименование",
+    "short_name": "Краткое наименование",
+    "type": "Тип",
+    "inn": "ИНН",
+    "ogrn": "ОГРН",
+    "address": "Адрес",
+    "subject_name": "Субъект",
+    "settlement": "Населённый пункт",
+    "phone": "Телефон",
+    "website": "Сайт",
+    "okved": "ОКВЭД",
+    "segment": "Сегмент",
+    "kind": "Вид",
+    "founder": "Учредитель",
+    "ownership": "Форма собственности",
+    "org_status": "Статус организации",
+    "is_branch": "Филиал",
+    "lat": "Широта",
+    "lon": "Долгота",
+    "precision": "Точность координат",
+    "coord_source": "Источник координат",
+    "accepted_without_inn": "Принята без ИНН",
+    "in_sample": "В выборке",
+}
+
+FIELD_ORDER = (
+    "name",
+    "short_name",
+    "type",
+    "inn",
+    "ogrn",
+    "address",
+    "subject_name",
+    "settlement",
+    "phone",
+    "website",
+    "okved",
+    "segment",
+    "kind",
+    "founder",
+    "ownership",
+    "org_status",
+    "is_branch",
+    "lat",
+    "lon",
+    "precision",
+    "coord_source",
+    "accepted_without_inn",
+    "in_sample",
+)
+
+TYPE_LABEL = {"suz": "СУЗ", "vuz": "вуз", "company": "компания"}
+STATUS_COLUMN = "Статус"
+PARTICIPATION_COLUMN = "Участие"
+MISSING_YEAR = "—"
+NOT_STATED = "не указано"
+ALWAYS_ON_CARD = frozenset({"inn", "address", "website"})
+
+
+@dataclass
+class CardLine:
+    label: str
+    value: str
+
+
+@dataclass
+class YearGrid:
+    years: list[int]
+    rows: list[tuple[str, list[str]]]
+
+
+@dataclass
+class OrgCard:
+    name: str
+    lines: list[CardLine] = field(default_factory=list)
+    grid: YearGrid | None = None
+    neighbors: list[str] = field(default_factory=list)
+    capital: str = ""
+
+
+def visible_org_fields() -> list[str]:
+    present = {item.name for item in fields(Org)}
+    return [name for name in FIELD_ORDER if name in present and name not in HIDDEN_ORG_FIELDS]
+
+
+def table_year(financials: list[MoneyCell], year: int | None) -> int | None:
+    """Год колонок таблицы: выбранный фильтром либо последний год в данных, без снимка капитала."""
+
+    if year is not None:
+        return year
+    found = [cell.year for cell in financials if cell.year and cell.year != SNAPSHOT_YEAR]
+    return max(found) if found else None
+
+
+def _decimal(amount: float | Decimal) -> Decimal:
+    if isinstance(amount, Decimal):
+        return amount
+    if float(amount).is_integer():
+        return Decimal(int(amount))
+    return Decimal(str(amount))
+
+
+def _money_key(org: Org) -> str | None:
+    digits = "".join(ch for ch in (org.inn or "") if ch.isdigit())
+    if len(digits) in (10, 12):
+        return digits
+    if org.accepted_without_inn:
+        return org.row_id
+    return None
+
+
+def _cell_index(financials: list[MoneyCell]) -> dict[tuple[str, str, int], set[Decimal]]:
+    grouped: dict[tuple[str, str, int], set[Decimal]] = {}
+    for cell in financials:
+        grouped.setdefault((cell.inn, cell.indicator, cell.year), set()).add(_decimal(cell.amount))
+    return grouped
+
+
+def _amounts(
+    index: dict[tuple[str, str, int], set[Decimal]],
+    org: Org,
+    code: str,
+    year: int | None,
+) -> set[Decimal] | None:
+    key = _money_key(org)
+    if key is None or year is None:
+        return None
+    return index.get((key, code, year))
+
+
+def _format_count(amount: Decimal) -> str:
+    if amount == amount.to_integral_value():
+        return str(int(amount))
+    return format(amount, "f").replace(".", ",")
+
+
+def _format_rub(amount: Decimal) -> str:
+    sign = "−" if amount < 0 else ""
+    whole = abs(amount).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return sign + f"{int(whole):,}".replace(",", " ")
+
+
+def _format_indicator(code: str, amount: Decimal) -> str:
+    spec = BY_CODE.get(code)
+    display = spec.display if spec else "million"
+    if display == "count":
+        return _format_count(amount)
+    if display == "rub":
+        return _format_rub(amount)
+    return format_millions(amount)
+
+
+def _indicator_text(
+    index: dict[tuple[str, str, int], set[Decimal]],
+    org: Org,
+    code: str,
+    year: int | None,
+    *,
+    missing: str,
+) -> str:
+    amounts = _amounts(index, org, code, year)
+    if not amounts:
+        return missing
+    if len(amounts) > 1:
+        return PART_CONFLICT
+    return _format_indicator(code, next(iter(amounts)))
+
+
+def _status_text(status: str) -> str:
+    if status == "on_map":
+        return "На карте"
+    return f"метки нет: {status_label(status)}"
+
+
+def _org_text(org: Org, name: str) -> str:
+    value = getattr(org, name)
+    if name == "type":
+        return TYPE_LABEL.get(str(value), str(value or ""))
+    if name == "is_branch":
+        return "филиал" if value else "головная"
+    if name in {"accepted_without_inn", "in_sample"}:
+        return "да" if value else ""
+    if name in {"lat", "lon"}:
+        if value is None:
+            return ""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return ""
+        if number != number:
+            return ""
+        return str(number)
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if text.lower() in {"none", "nan"}:
+        return ""
+    return text
+
+
+def _attr_columns(attrs: list[CompanyAttr], row_ids: set[str], used: set[str]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    by_row: dict[str, dict[str, str]] = {}
+    titles: list[str] = []
+    rename: dict[str, str] = {}
+    for attr in sorted(attrs, key=lambda item: (item.ord, item.title)):
+        if attr.row_id not in row_ids or not attr.title:
+            continue
+        value = (attr.value or "").strip()
+        if value.lower() in {"none", "nan"}:
+            value = ""
+        if attr.title not in rename:
+            title = attr.title
+            step = 2
+            while title in used or title in rename.values():
+                title = f"{attr.title} (файл)" if step == 2 else f"{attr.title} (файл {step})"
+                step += 1
+            rename[attr.title] = title
+            titles.append(title)
+        by_row.setdefault(attr.row_id, {})[rename[attr.title]] = value
+    return by_row, titles
+
+
+def _indicator_columns(financials: list[MoneyCell]) -> list[str]:
+    present = {cell.indicator for cell in financials}
+    ordered = [item.code for item in INDICATORS if item.yearly or item.code in present or item.code == "capital"]
+    unknown = sorted(code for code in present if code not in BY_CODE)
+    return ordered + unknown
+
+
+def org_table_records(
+    rows: list[Org],
+    financials: list[MoneyCell] | None = None,
+    attrs: list[CompanyAttr] | None = None,
+    *,
+    year: int | None = None,
+    company: bool = False,
+) -> tuple[list[Org], list[dict[str, str]]]:
+    """Строки таблицы и словари колонок. Пустая ячейка показателя — пустая строка, не ноль."""
+
+    cells = list(financials or [])
+    index = _cell_index(cells)
+    shown_year = table_year(cells, year)
+    ordered = list(rows)
+    if company:
+        ordered.sort(key=lambda org: _revenue_sort_key(org, index, shown_year))
+    row_ids = {org.row_id for org in ordered}
+    codes = _indicator_columns(cells) if company else []
+    indicator_titles = [(BY_CODE[code].title_ru if code in BY_CODE else code) for code in codes]
+    used = set(ORG_COLUMN_TITLES.values()) | {STATUS_COLUMN, PARTICIPATION_COLUMN, *indicator_titles}
+    attr_by_row, attr_titles = _attr_columns(list(attrs or []), row_ids, used)
+    participation: dict[str, str] = {}
+    if company:
+        participation = aggregate(ordered, cells, "revenue", shown_year).participation
+    records: list[dict[str, str]] = []
+    for org in ordered:
+        record: dict[str, str] = {}
+        for name in visible_org_fields():
+            record[ORG_COLUMN_TITLES[name]] = _org_text(org, name)
+        record[STATUS_COLUMN] = _status_text(org.status)
+        extra = attr_by_row.get(org.row_id, {})
+        for title in attr_titles:
+            record[title] = extra.get(title, "")
+        if company:
+            for code in codes:
+                spec = BY_CODE.get(code)
+                title = spec.title_ru if spec else code
+                item_year = SNAPSHOT_YEAR if spec is not None and not spec.yearly else shown_year
+                record[title] = _indicator_text(index, org, code, item_year, missing="")
+            record[PARTICIPATION_COLUMN] = participation.get(org.row_id, "")
+        records.append(record)
+    return ordered, records
+
+
+def _revenue_sort_key(
+    org: Org,
+    index: dict[tuple[str, str, int], set[Decimal]],
+    year: int | None,
+) -> tuple:
+    amounts = _amounts(index, org, "revenue", year)
+    if not amounts or len(amounts) != 1:
+        return (1, Decimal(0), org.name, org.row_id)
+    return (0, -next(iter(amounts)), org.name, org.row_id)
+
+
+def _org_years(index: dict[tuple[str, str, int], set[Decimal]], org: Org) -> list[int]:
+    key = _money_key(org)
+    if key is None:
+        return []
+    years = {
+        item_year
+        for (cell_key, _code, item_year) in index
+        if cell_key == key and item_year and item_year != SNAPSHOT_YEAR
+    }
+    return sorted(years)
+
+
+def build_org_card(
+    org: Org,
+    financials: list[MoneyCell] | None = None,
+    attrs: list[CompanyAttr] | None = None,
+    neighbors: list[str] | None = None,
+    *,
+    registry: list[Org] | None = None,
+    year: int | None = None,
+) -> OrgCard:
+    """Карточка: непустые поля и сетка лет. Пустой год — «—», не ноль. У образования сетки нет."""
+
+    cells = list(financials or [])
+    index = _cell_index(cells)
+    lines: list[CardLine] = []
+    for name in visible_org_fields():
+        if name == "name":
+            continue
+        text = _org_text(org, name)
+        if name in ALWAYS_ON_CARD and not text:
+            text = NOT_STATED
+        if not text:
+            continue
+        lines.append(CardLine(ORG_COLUMN_TITLES[name], text))
+    lines.append(CardLine(STATUS_COLUMN, _status_text(org.status)))
+    if org.exclude_reason.strip():
+        lines.append(CardLine("Причина исключения", org.exclude_reason.strip()))
+    if org.parent_row_id.strip():
+        lines.append(CardLine("Головная организация", org.parent_row_id.strip()))
+    used = {ORG_COLUMN_TITLES[name] for name in visible_org_fields()} | {STATUS_COLUMN}
+    attr_by_row, attr_titles = _attr_columns(list(attrs or []), {org.row_id}, used)
+    for title in attr_titles:
+        value = attr_by_row.get(org.row_id, {}).get(title, "")
+        if value:
+            lines.append(CardLine(title, value))
+    grid = None
+    capital = ""
+    if org.type == "company":
+        years = _org_years(index, org)
+        codes = [
+            code
+            for code in _indicator_columns(cells)
+            if BY_CODE.get(code) is None or BY_CODE[code].yearly
+        ]
+        rows = [
+            (BY_CODE[code].title_ru if code in BY_CODE else code, [
+                _indicator_text(index, org, code, item_year, missing=MISSING_YEAR) for item_year in years
+            ])
+            for code in codes
+            if any(_amounts(index, org, code, item_year) for item_year in years)
+        ]
+        if years and rows:
+            grid = YearGrid(years, rows)
+        capital_spec = BY_CODE.get("capital")
+        if capital_spec is not None:
+            capital = _indicator_text(index, org, "capital", SNAPSHOT_YEAR, missing="")
+        shown_year = table_year(cells, year)
+        part = aggregate(registry or [org], cells, "revenue", shown_year).participation.get(org.row_id, "")
+        if part:
+            lines.append(CardLine(PARTICIPATION_COLUMN, part))
+    return OrgCard(
+        name=org.name,
+        lines=lines,
+        grid=grid,
+        neighbors=list(neighbors or [])[:12],
+        capital=capital,
+    )
 
 
 def build_slice(

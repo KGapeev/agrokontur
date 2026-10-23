@@ -15,7 +15,6 @@ import streamlit as st
 from agrokontur.auth.service import ROLES, authenticate, create_user, disable_user, list_users
 from agrokontur.config import basemap_mode, data_dir, tile_port
 from agrokontur.domain.metrics import top_companies
-from agrokontur.domain.money import format_millions
 from agrokontur.domain.populations import populations
 from agrokontur.domain.status import label
 from agrokontur.domain.territory import coordinate_ok
@@ -37,13 +36,16 @@ from agrokontur.storage.db import apply_sample_flags, current_version, load_comp
 from agrokontur.ui.map_component import agrokontur_map
 from agrokontur.ui.state import DEFAULTS, apply_marker
 from agrokontur.ui.view import (
+    build_org_card,
     build_slice,
     company_chart_bars,
     filters_from,
     money_bound,
     moscow_date,
+    org_table_records,
     parse_bound,
     resolve_territory,
+    table_year,
     unit_label,
 )
 
@@ -354,7 +356,8 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
         st.error("Справочник контуров не собран.")
         return
     orgs, financials = load_orgs(conn, int(meta["id"]))
-    apply_sample_flags(orgs, load_company_attrs(conn, int(meta["id"])))
+    attrs = load_company_attrs(conn, int(meta["id"]))
+    apply_sample_flags(orgs, attrs)
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
     district_code, subject_code, settlement_code = _territory_widgets(book)
@@ -389,10 +392,10 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     )
     with right:
         _draw_map(view)
-        _org_card(view, orgs)
+    _org_dialog_if_selected(view, orgs, financials, attrs)
     _metrics(view)
     _signals(view)
-    _tables(view)
+    _tables(view, financials, attrs)
     _exports(conn, user, meta, view, financials)
 
 
@@ -534,42 +537,53 @@ def _draw_map(view) -> None:
         st.rerun()
 
 
-def _org_card(view, orgs) -> None:
+def _dismiss_card() -> None:
+    st.session_state.selected = ""
+    st.session_state.table_token = ""
+
+
+@st.dialog("Организация", width="large", on_dismiss=_dismiss_card)
+def _org_dialog(card) -> None:
+    st.markdown(f"**{html.escape(card.name)}**")
+    for line in card.lines:
+        st.write(f"{line.label}: {line.value}")
+    if card.capital:
+        st.write(f"Уставный капитал, руб.: {card.capital}")
+    if card.grid is not None and card.grid.rows:
+        st.markdown("**Показатели по годам**")
+        st.caption("Прочерк — нет значения за этот год, не ноль.")
+        frame = pd.DataFrame(
+            [{"": title, **{str(year): values[index] for index, year in enumerate(card.grid.years)}} for title, values in card.grid.rows]
+        )
+        st.dataframe(frame, hide_index=True, width="stretch")
+    st.markdown("**в том же контуре**")
+    if card.neighbors:
+        st.write(", ".join(card.neighbors))
+    else:
+        st.write("других строк среза в этом контуре нет")
+
+
+def _org_dialog_if_selected(view, orgs, financials, attrs) -> None:
     selected = st.session_state.get("selected") or ""
     if not selected:
         return
     org = next((item for item in orgs if item.row_id == selected), None)
     if org is None:
         return
-    with st.container(border=True):
-        st.markdown(f"**{html.escape(org.name)}**")
-        st.write(TYPE_LABEL.get(org.type, org.type))
-        st.write(org.address)
-        st.write(f"{org.subject_name} · {org.settlement}".strip(" ·"))
-        st.write(_status_text(org.status))
-        if org.inn:
-            st.write(f"ИНН {org.inn}")
-        if org.website:
-            st.write(org.website)
-        if org.type == "company":
-            part = view.header.revenue.participation.get(org.row_id, "")
-            key = view.header.revenue.row_key.get(org.row_id)
-            amount = view.header.revenue.values.get(key) if key else None
-            bucket = view.header.revenue.buckets.get(key) if key else ""
-            if amount is not None and bucket in {"N", "Q", "U"}:
-                st.write(f"Выручка {format_millions(amount)} млн руб. · {part}")
-            elif part:
-                st.write(part)
-        st.markdown("**в том же контуре**")
-        neighbors = [
-            item.name
-            for item in view.pops.registry
-            if item.subject_code == org.subject_code and item.row_id != org.row_id
-        ]
-        if neighbors:
-            st.write(", ".join(neighbors[:12]))
-        else:
-            st.write("других строк среза в этом контуре нет")
+    neighbors = [
+        item.name
+        for item in view.pops.registry
+        if item.subject_code == org.subject_code and item.row_id != org.row_id
+    ]
+    card = build_org_card(
+        org,
+        financials,
+        attrs,
+        neighbors,
+        registry=view.pops.registry,
+        year=view.filters.year,
+    )
+    _org_dialog(card)
 
 
 def _metrics(view) -> None:
@@ -629,7 +643,7 @@ def _company_chart(view) -> None:
         f"Столбцы складываются в {len(rows)} — это компании реестра в текущем срезе. "
         f"На карте из них {view.header.company_map}. "
         "Цвет один, тот же, что у точек компаний. "
-        "Координаты домов лежат в файле: прежние точки по ОГРН и поиск Photon по OpenStreetMap. "
+        "Координаты домов лежат в файле: прежние точки перенесены по ОГРН. "
         "Центр населённого пункта в файл не записывается."
     )
 
@@ -645,63 +659,67 @@ def _signals(view) -> None:
         st.markdown(f'<div class="ak-card ak-signal">{html.escape(item.text)}</div>', unsafe_allow_html=True)
 
 
-def _tables(view) -> None:
+def _tables(view, financials, attrs) -> None:
     tabs = st.tabs(["СУЗы", "Вузы", "Компании", "Территории", "Качество адресов"])
     with tabs[0]:
-        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view)
+        _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view, financials, attrs)
     with tabs[1]:
-        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view)
+        _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view, financials, attrs)
     with tabs[2]:
-        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view)
+        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, attrs)
     with tabs[3]:
         _territory_table(view)
     with tabs[4]:
         if view.pops.unmatched:
             st.caption(f"Без субъекта, видно только по России: {len(view.pops.unmatched)}")
-        _org_table(view.pops.quality, "quality", False, view)
+        _org_table(view.pops.quality, "quality", False, view, financials, attrs)
 
 
-def _org_table(rows, key: str, company: bool, view) -> None:
+def _org_table(rows, key: str, company: bool, view, financials, attrs) -> None:
     if not rows:
         st.write("В срезе нет строк")
         return
-    records = []
-    for org in rows:
-        record = {
-            "Наименование": org.name,
-            "Населённый пункт": org.settlement,
-            "Адрес": org.address,
-            "Статус": _status_text(org.status),
-        }
-        if company:
-            part = view.header.revenue.participation.get(org.row_id, "")
-            money_key = view.header.revenue.row_key.get(org.row_id)
-            amount = view.header.revenue.values.get(money_key) if money_key else None
-            bucket = view.header.revenue.buckets.get(money_key) if money_key else ""
-            record = {
-                "Наименование": org.name,
-                "ИНН": org.inn or "",
-                "Адрес": org.address,
-                "Статус": _status_text(org.status),
-                "Выручка, млн руб.": format_millions(amount) if amount is not None and bucket in {"N", "Q", "U"} else "",
-                "Участие": part,
-            }
-        records.append(record)
+    ordered, records = org_table_records(
+        rows,
+        financials,
+        attrs,
+        year=view.filters.year,
+        company=company,
+    )
+    frame = pd.DataFrame(records)
+    columns = list(frame.columns)
+    chosen = st.multiselect("Колонки", columns, default=columns, key=f"cols-{key}-{view.fit_token}")
+    shown = frame[chosen] if chosen else frame
+    if company:
+        shown_year = table_year(financials, view.filters.year)
+        if shown_year is not None:
+            st.caption(
+                f"Числовые колонки — за {shown_year} год. Пустая ячейка значит «нет значения», не ноль. "
+                "Компании отсортированы по выручке, пустые внизу."
+            )
     event = st.dataframe(
-        pd.DataFrame(records),
+        shown,
         hide_index=True,
         width="stretch",
         on_select="rerun",
         selection_mode="single-row",
         key=f"table-{key}-{view.fit_token}",
     )
+    csv_name = "agrokontur-kompanii.csv" if company else f"agrokontur-{key}.csv"
+    st.download_button(
+        "Таблица CSV",
+        data=shown.to_csv(index=False).encode("utf-8-sig"),
+        file_name=csv_name,
+        mime="text/csv",
+        key=f"csv-{key}-{view.fit_token}",
+    )
     picked = _picked(event)
-    if not picked or picked[0] >= len(rows):
+    if not picked or picked[0] >= len(ordered):
         return
-    token = f"{key}:{rows[picked[0]].row_id}"
+    token = f"{key}:{ordered[picked[0]].row_id}"
     if token != st.session_state.get("table_token"):
         st.session_state.table_token = token
-        st.session_state.selected = rows[picked[0]].row_id
+        st.session_state.selected = ordered[picked[0]].row_id
         st.rerun()
 
 
