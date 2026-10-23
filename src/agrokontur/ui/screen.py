@@ -24,8 +24,8 @@ from agrokontur.auth.service import (
 )
 from agrokontur.config import basemap_mode, data_dir, db_path, tile_port
 from agrokontur.domain.metrics import top_companies
-from agrokontur.domain.populations import populations
-from agrokontur.domain.status import label
+from agrokontur.domain.populations import populations, subject_heading
+from agrokontur.domain.status import marker_label
 from agrokontur.domain.territory import coordinate_ok
 from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
 from agrokontur.geo.contours import UNAPPROVED, catalog
@@ -143,10 +143,10 @@ def _checkbox(label: str, name: str, default: bool) -> None:
         st.checkbox(label, key=key)
 
 
-def _status_text(status: str) -> str:
-    if status == "on_map":
+def _status_text(org) -> str:
+    if org.status == "on_map":
         return "На карте"
-    return f"метки нет: {label(status)}"
+    return f"метки нет: {marker_label(org)}"
 
 
 def _clamp(key: str, options: list[str]) -> None:
@@ -441,8 +441,6 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     orgs, financials = load_orgs(conn, int(meta["id"]))
     stamp = version_stamp(conn, int(meta["id"]))
     index = cached_attr_index(str(db_path()), int(meta["id"]), stamp)
-    for org in orgs:
-        org.in_sample = org.row_id in index.sample_ids
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
     district_code, subject_code, settlement_code = _territory_widgets(book)
@@ -871,10 +869,10 @@ def _territory_table(view) -> None:
         return
     signal_codes = {item.subject_code for item in view.header.signal_list}
     records = []
-    for code, rows in sorted(grouped.items(), key=lambda item: item[1][0].subject_name):
+    for code, rows in sorted(grouped.items(), key=lambda item: subject_heading(item[0], item[1][0].subject_name)):
         records.append(
             {
-                "Субъект": rows[0].subject_name,
+                "Субъект": subject_heading(code, rows[0].subject_name),
                 "СУЗы": sum(1 for org in rows if org.type == "suz"),
                 "Вузы": sum(1 for org in rows if org.type == "vuz"),
                 "Компании": sum(1 for org in rows if org.type == "company"),
@@ -1051,7 +1049,7 @@ def _queue(conn: sqlite3.Connection, user, editable: bool) -> None:
                     "Строка": org.row_id,
                     "Тип": TYPE_LABEL.get(org.type, org.type),
                     "Наименование": org.name,
-                    "Статус": _status_text(org.status),
+                    "Статус": _status_text(org),
                     "Решение": decisions.get(org.row_id, "нет"),
                 }
                 for org in orgs

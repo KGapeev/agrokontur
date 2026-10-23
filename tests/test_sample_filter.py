@@ -66,12 +66,12 @@ def _pair(tmp_path):
     )
 
 
-def _view(bundle, sample_only, year=None):
+def _view(bundle, year=None):
     return build_slice(
         bundle.orgs,
         bundle.cells,
         Selection(),
-        Filters(sample_only=sample_only, year=year),
+        Filters(year=year),
         geoms=[],
         fit_token="russia",
         territory_name="Россия",
@@ -84,7 +84,13 @@ def _view(bundle, sample_only, year=None):
 
 def test_sample_switch_is_gone():
     screen = Path("src/agrokontur/ui/screen.py").read_text(encoding="utf-8")
+    view = Path("src/agrokontur/ui/view.py").read_text(encoding="utf-8")
+    populations_src = Path("src/agrokontur/domain/populations.py").read_text(encoding="utf-8")
     assert "sample_only" not in DEFAULTS
+    assert "sample_only" not in Filters.__dataclass_fields__
+    assert "sample_only" not in screen
+    assert "sample_only" not in view
+    assert "sample_only" not in populations_src
     assert "Только выборка из нового файла" not in screen
     assert "нет метки выборки" not in screen
     assert screen.index("Год показателя") < screen.index("Выручка от, млн руб.")
@@ -95,11 +101,10 @@ def test_registry_is_the_sample_not_the_old_file(tmp_path):
     shown = {org.ogrn for org in bundle.orgs}
     assert shown == {MAIN, ONLY}
     assert all(org.in_sample for org in bundle.orgs)
-    for flag in (True, False):
-        view = _view(bundle, flag)
-        companies = {org.ogrn for org in view.pops.registry if org.type == "company"}
-        assert companies == {MAIN, ONLY}
-        assert "Только прежний" not in {org.name for org in view.pops.registry}
+    view = _view(bundle)
+    companies = {org.ogrn for org in view.pops.registry if org.type == "company"}
+    assert companies == {MAIN, ONLY}
+    assert "Только прежний" not in {org.name for org in view.pops.registry}
 
 
 def test_exactly_13_sample_only_companies_have_no_marker(real_company_bundle):
@@ -121,7 +126,7 @@ def test_exactly_13_sample_only_companies_have_no_marker(real_company_bundle):
         orgs,
         real_company_bundle.cells,
         Selection(),
-        Filters(sample_only=True),
+        Filters(),
         geoms=[],
         fit_token="russia",
         territory_name="Россия",
@@ -143,7 +148,7 @@ def test_sample_only_companies_listed_without_inn_and_main_figures(tmp_path):
     assert orphan.in_sample
     years = {cell.year for cell in bundle.cells if cell.inn == orphan.row_id}
     assert years == {2025}
-    assert orphan in _view(bundle, True).pops.registry
+    assert orphan in _view(bundle).pops.registry
 
 
 @pytest.mark.parametrize(
@@ -215,6 +220,40 @@ def test_sample_duplicate_ogrn_counted_once(tmp_path):
     assert result.total == 3_000_000
 
 
+def test_addressless_ogrn_does_not_block_the_later_row(tmp_path):
+    bundle = load_pair(
+        tmp_path,
+        [_main("Прежняя", ONLY, "Москва, ул. Полевая, д. 2", **{"Код налогоплательщика": "7700000099"})],
+        [
+            _sample("Без адреса", ONLY, **{"Адрес (место нахождения)": ""}),
+            _sample("С адресом", ONLY, **{"2025, Выручка, млн. RUB": "4"}),
+        ],
+        sample_headers=("Руководство",),
+    )
+    found = [org for org in bundle.orgs if org.ogrn == ONLY]
+    assert len(found) == 1
+    assert found[0].name == "С адресом"
+    assert found[0].address == "Москва, ул. Полевая, д. 4"
+    assert any("нет адреса" in note for note in bundle.notes)
+    assert not any("повтор ОГРН" in note and "С адресом" in note for note in bundle.notes)
+
+
+def test_old_file_duplicate_address_is_counted_once(tmp_path):
+    bundle = load_pair(
+        tmp_path,
+        [
+            _main("Первая", MAIN, "Москва, ул. Полевая, д. 1", **{"2024, Выручка, млн. RUB": "2"}),
+            _main("Копия", MAIN, "Москва, ул. Полевая, д. 1", **{"2024, Выручка, млн. RUB": "9"}),
+        ],
+        [_sample("Из выборки", MAIN)],
+        sample_headers=("Руководство",),
+    )
+    assert len([org for org in bundle.orgs if org.ogrn == MAIN]) == 1
+    assert any("В прежнем файле повтор ОГРН и адреса 1" in note for note in bundle.notes)
+    result = aggregate(bundle.orgs, bundle.cells, "revenue", 2024)
+    assert result.total == 2_000_000
+
+
 def test_matched_capital_stays_with_old_file(tmp_path):
     bundle = load_pair(
         tmp_path,
@@ -258,7 +297,7 @@ def test_sample_manager_values_nowhere(tmp_path):
     texts.extend(attr.value for attr in bundle.attrs)
     texts.extend(attr.title for attr in bundle.attrs)
     assert not any(FIO == item or (FIO and FIO in item) for item in texts)
-    view = _view(bundle, True)
+    view = _view(bundle)
     payload = build_workbook(
         view.pops,
         bundle.cells,
@@ -299,7 +338,7 @@ def test_sample_2025_conflict_not_summed_silently(tmp_path):
 
 def test_counters_follow_one_slice(tmp_path):
     bundle = _pair(tmp_path)
-    view = _view(bundle, False)
+    view = _view(bundle)
     companies = [org for org in view.pops.registry if org.type == "company"]
     assert view.header.company_registry == len(companies)
     assert view.header.company_map == len(view.points["company"]["features"])
@@ -311,12 +350,12 @@ def test_chart_total_matches_header(tmp_path):
     from agrokontur.domain.indicators import series
 
     bundle = _pair(tmp_path)
-    view = _view(bundle, False, year=2025)
+    view = _view(bundle, year=2025)
     point = series(view.pops.registry, bundle.cells, "revenue", years=[2025])[0]
     assert point.total == view.header.revenue.total
 
 
-def test_education_unchanged_in_both_modes(tmp_path):
+def test_education_stays_in_the_registry(tmp_path):
     bundle = _pair(tmp_path)
     college = Org(
         row_id="edu-1",
@@ -328,16 +367,13 @@ def test_education_unchanged_in_both_modes(tmp_path):
         subject_name="Москва",
     )
     mixed = bundle.orgs + [college]
-    on = populations(mixed, Selection(), Filters(sample_only=True), bundle.cells)
-    off = populations(mixed, Selection(), Filters(sample_only=False), bundle.cells)
-    assert [org.row_id for org in on.registry if org.type != "company"] == ["edu-1"]
-    assert [org.row_id for org in off.registry if org.type != "company"] == ["edu-1"]
-    assert {org.status for org in on.registry if org.type == "suz"} == {org.status for org in off.registry if org.type == "suz"}
+    view = populations(mixed, Selection(), Filters(), bundle.cells)
+    assert [org.row_id for org in view.registry if org.type != "company"] == ["edu-1"]
 
 
 def test_export_follows_the_same_registry(tmp_path):
     bundle = _pair(tmp_path)
-    view = _view(bundle, False)
+    view = _view(bundle)
     payload = build_workbook(
         view.pops,
         bundle.cells,
@@ -361,15 +397,51 @@ def test_reset_does_not_restore_a_sample_switch():
     assert "def _consume_reset" in screen
     assert "for key, value in DEFAULTS.items()" in screen
     restored = filters_from(dict(DEFAULTS), None)
-    assert restored.sample_only is False
+    assert not hasattr(restored, "sample_only")
     assert "sample_version" not in screen
 
 
-def test_filter_change_does_not_flip_switch():
-    changed = filters_from({**DEFAULTS, "search": "ромашка", "sample_only": True}, 2024)
-    assert changed.sample_only is True
+def test_filter_change_keeps_search_and_year():
+    changed = filters_from({**DEFAULTS, "search": "ромашка"}, 2024)
     assert changed.year == 2024
     assert changed.search == "ромашка"
+
+
+def test_russia_territory_row_is_without_subject(tmp_path):
+    from agrokontur.domain.populations import subject_heading
+    from agrokontur.geo.contours import catalog
+    from agrokontur.ingest.place import attach_contours
+
+    bundle = load_pair(
+        tmp_path,
+        [_main("Нигде", MAIN, "ул. Полевая, д. 1, г. Нигде")],
+        [_sample("Нигде", MAIN, **{"Адрес (место нахождения)": "ул. Полевая, д. 1, г. Нигде"})],
+        sample_headers=("Руководство",),
+    )
+    attach_contours(bundle.orgs, catalog())
+    org = bundle.orgs[0]
+    org.subject_code = ""
+    org.subject_name = "г. Нигде"
+    assert subject_heading(org.subject_code, org.subject_name) == "Без субъекта"
+    view = _view(bundle)
+    assert org in view.pops.territorial
+    payload = build_workbook(
+        view.pops,
+        bundle.cells,
+        None,
+        version_id=1,
+        territory="Россия",
+        login="qa_tmp",
+        show_revenue=True,
+        show_profit=False,
+        show_headcount=False,
+    )
+    grid = load_workbook(BytesIO(payload))
+    names = [row[0] for row in grid["Территории"].iter_rows(values_only=True)]
+    assert "Без субъекта" in names
+    assert "г. Нигде" not in names
+    screen = Path("src/agrokontur/ui/screen.py").read_text(encoding="utf-8")
+    assert "subject_heading" in screen
 
 
 def test_chart_bars_sum_matches_registry():

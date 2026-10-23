@@ -21,7 +21,16 @@ from agrokontur.ingest.registry_files import (
     parse_coordinate_pair,
     registry_paths,
 )
-from agrokontur.ingest.spark import _compare_2025, blocked_column, identifier_digits, parse_number, sample_path_near
+from agrokontur.domain.status import company_map_gap
+from agrokontur.ingest.spark import (
+    SampleMissing,
+    _compare_2025,
+    blocked_column,
+    identifier_digits,
+    load_companies,
+    parse_number,
+    sample_path_near,
+)
 from agrokontur.seed import _stamp, seed_real_registry
 from agrokontur.storage.db import apply_sample_flags, connect, init_db, load_company_attrs, load_orgs
 from agrokontur.ui.view import build_slice
@@ -104,6 +113,7 @@ def test_sample_is_the_only_company_source(real_company_bundle):
     assert f"Среди принятых без координат {without_coords}" in protocol
     assert "Обогащены из прежнего файла 3400, только из выборки 13" in protocol
     assert "В прежнем файле вне выборки 5919 компаний, в реестр не вошли" in protocol
+    assert "В прежнем файле повтор ОГРН и адреса 0, в обогащение не вошли" in protocol
 
 
 def test_sample_rows_all_accounted_for(real_company_bundle):
@@ -366,6 +376,32 @@ def test_education_rows_unchanged_by_company_extract():
     assert fresh == snapshot
 
 
+def test_missing_sample_keeps_the_current_version(tmp_path, monkeypatch):
+    if registry_paths() is None:
+        pytest.skip("файлы реестра не лежат в data/raw")
+    monkeypatch.setenv("AGRO_SAMPLE_FILE", "nope.xlsx")
+    from agrokontur.seed import seed_fixture
+
+    conn = connect(tmp_path / "keep.sqlite")
+    init_db(conn)
+    first = seed_fixture(conn)
+    assert first is not None
+    with pytest.raises(SampleMissing, match="AGRO_SAMPLE_FILE=nope.xlsx"):
+        seed_real_registry(conn)
+    current = conn.execute("SELECT id, state FROM version WHERE is_current=1").fetchone()
+    assert current["id"] == first
+    assert current["state"] == "published"
+    assert conn.execute("SELECT COUNT(*) AS n FROM version").fetchone()["n"] == 1
+
+
+def test_load_companies_refuses_a_missing_sample(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGRO_SAMPLE_FILE", "nope.xlsx")
+    path = tmp_path / "kompanii.xlsx"
+    write_sheet(path, [_company()])
+    with pytest.raises(SampleMissing, match="не публикуется"):
+        load_companies(path, catalog(), [])
+
+
 def test_real_registry_thresholds_hold(real_company_bundle):
     paths = registry_paths()
     loaded = load_registry(paths[0], paths[1], catalog())
@@ -373,11 +409,21 @@ def test_real_registry_thresholds_hold(real_company_bundle):
     assert counts["vuz"] >= 40
     assert counts["suz"] >= 150
     assert counts["company"] >= 2500
-    sample_on_map = [
-        org for org in loaded.orgs if org.type == "company" and org.in_sample and org.status == "on_map"
-    ]
-    assert sample_on_map
+    companies = [org for org in loaded.orgs if org.type == "company"]
+    sample_on_map = [org for org in companies if org.in_sample and org.status == "on_map"]
+    assert len(sample_on_map) == 3047
     assert all(org.lat is not None for org in sample_on_map)
+    assert company_map_gap(loaded.orgs) == (
+        "На карте 3047 из 3413. Не на карте 366: "
+        "нет номера дома 301 (с координатами 300, без координат 1), "
+        "субъект не сопоставлен 49 (с номером дома 48, без номера дома 1), "
+        "нет координат при известном субъекте и номере дома 15, конфликт контура 1."
+    )
+    unmatched = [org for org in companies if org.lat is not None and not org.subject_code]
+    assert len(unmatched) == 49
+    from agrokontur.domain.status import marker_label
+
+    assert all(marker_label(org) == "Субъект не сопоставлен" for org in unmatched)
 
 
 def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bundle):
@@ -406,6 +452,8 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bu
     sample_ids = {item.row_id for item in attrs if item.title == "Выборка" and item.value == "да"}
     assert {org.row_id for org in companies} <= sample_ids
     assert "Принято 3413" in note
+    assert "На карте 3047 из 3413. Не на карте 366:" in note
+    assert "В прежнем файле повтор ОГРН и адреса 0" in note
     view = build_slice(
         orgs,
         cells,

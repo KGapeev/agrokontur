@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -35,6 +36,10 @@ _OGRN_LEN = (13, 15)
 _EMPTY_WORDS = {"н/д", "н.д.", "н.д", "nd", "n/a", "na", "—", "-", "–", "нет данных"}
 # «личн» не ловит «различные»: перед корнем нужна граница слова. «ё» уже стала «е».
 _BLOCK_RE = re.compile(r"руковод|директор|паспорт|(?<![а-яе])личн")
+
+
+class SampleMissing(RuntimeError):
+    """Файла выборки нет. Пустой состав компаний публиковать нельзя."""
 
 
 @dataclass
@@ -168,12 +173,32 @@ def sample_path_near(companies: Path) -> Path | None:
     return matches[0]
 
 
+def require_sample(companies: Path) -> Path:
+    """Существующий файл выборки. Иначе ошибка в журнал и исключение, без пустой версии."""
+
+    found = sample_path_near(companies)
+    if found is not None:
+        return found
+    override = os.environ.get("AGRO_SAMPLE_FILE", "").strip()
+    if override:
+        detail = f"AGRO_SAMPLE_FILE={override} не указывает на файл."
+    else:
+        detail = "Рядом с реестром нет xlsx, в имени которого есть «выборк»."
+    message = (
+        "Выборка компаний не найдена. "
+        f"{detail} "
+        "Версия без компаний не публикуется, текущая остаётся рабочей."
+    )
+    print(message, file=sys.stderr, flush=True)
+    raise SampleMissing(message)
+
+
 def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]]) -> CompanyBundle:
     """Состав компаний — только выборка. Прежний файл обогащает ИНН, координаты и показатели по ОГРН."""
 
     frame = _read_primary(companies)
-    sample_path = sample_path_near(companies)
-    sample, dropped = _read_sample(sample_path) if sample_path is not None else (None, [])
+    sample_path = require_sample(companies)
+    sample, dropped = _read_sample(sample_path)
     bundle = CompanyBundle()
     if dropped:
         bundle.notes.append("Столбец «Руководство» в выборке не прочитан: фамилии в версию не входят.")
@@ -181,11 +206,7 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
     unknown_notes: set[str] = set()
     used_ids: set[str] = set()
     values: dict[tuple[str, str, int], set[Decimal]] = {}
-    old_by_ogrn = _old_by_ogrn(frame)
-    if sample is None:
-        bundle.notes.insert(0, "Файла выборки рядом нет: компании в версию не входят.")
-        bundle.metrics = _metric_defs(discovered, set())
-        return bundle
+    old_by_ogrn, old_duplicates = _old_by_ogrn(frame)
 
     from agrokontur.ingest.registry_files import _city
 
@@ -216,6 +237,17 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
             bundle.sample_skipped += 1
             bundle.notes.append(f"{label}: ОГРН из {len(ogrn)} цифр не сопоставляется")
             continue
+        # Строка без адреса не занимает ОГРН: следующая с тем же номером и адресом ещё может войти.
+        if not address:
+            no_address += 1
+            bundle.sample_skipped += 1
+            bundle.notes.append(f"{label}: нет адреса, в версию не вошла")
+            continue
+        if not name:
+            no_name += 1
+            bundle.sample_skipped += 1
+            bundle.notes.append(f"{label}: нет наименования, в версию не вошла")
+            continue
         pair = (ogrn, fold(address))
         if ogrn in seen_sample:
             duplicate += 1
@@ -227,16 +259,6 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
             continue
         seen_sample.add(ogrn)
         seen_pair.add(pair)
-        if not address:
-            no_address += 1
-            bundle.sample_skipped += 1
-            bundle.notes.append(f"{label}: нет адреса, в версию не вошла")
-            continue
-        if not name:
-            no_name += 1
-            bundle.sample_skipped += 1
-            bundle.notes.append(f"{label}: нет наименования, в версию не вошла")
-            continue
         old_rows = old_by_ogrn.get(ogrn, [])
         row_id = _row_id(ogrn, used_ids)
         org = Org(
@@ -287,18 +309,20 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
             f"повтор ОГРН {duplicate}, нет адреса {no_address}, нет наименования {no_name}. "
             f"Среди принятых без координат {no_coords}. "
             f"Обогащены из прежнего файла {bundle.sample_matched}, только из выборки {bundle.sample_only}. "
-            f"В прежнем файле вне выборки {outside} компаний, в реестр не вошли."
+            f"В прежнем файле вне выборки {outside} компаний, в реестр не вошли. "
+            f"В прежнем файле повтор ОГРН и адреса {old_duplicates}, в обогащение не вошли."
         ),
     )
     bundle.metrics = _metric_defs(discovered, {cell.indicator for cell in bundle.cells})
     return bundle
 
 
-def _old_by_ogrn(frame: pd.DataFrame) -> dict[str, list[pd.Series]]:
+def _old_by_ogrn(frame: pd.DataFrame) -> tuple[dict[str, list[pd.Series]], int]:
     """Строки прежнего файла по ОГРН. Повтор того же адреса не удваивает показатели."""
 
     grouped: dict[str, list[pd.Series]] = {}
     seen: set[tuple[str, str]] = set()
+    duplicates = 0
     for _index, row in frame.iterrows():
         name = _text(row.get("Наименование"))
         address = _text(row.get("Адрес (место нахождения)"))
@@ -307,10 +331,11 @@ def _old_by_ogrn(frame: pd.DataFrame) -> dict[str, list[pd.Series]]:
             continue
         key = (ogrn, fold(address))
         if key in seen:
+            duplicates += 1
             continue
         seen.add(key)
         grouped.setdefault(ogrn, []).append(row)
-    return grouped
+    return grouped, duplicates
 
 
 def _enrich(org: Org, rows: list[pd.Series]) -> None:

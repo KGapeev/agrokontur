@@ -44,8 +44,6 @@ def cached_company_columns(
     finally:
         conn.close()
     companies = [org for org in orgs if org.type == "company"]
-    for org in companies:
-        org.in_sample = org.row_id in index.sample_ids
     year = None if int(year_key) < 0 else int(year_key)
     return company_column_records(
         companies,

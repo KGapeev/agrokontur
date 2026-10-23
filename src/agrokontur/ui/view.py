@@ -13,7 +13,7 @@ from agrokontur.domain.metrics import Header, build_header
 from agrokontur.domain.models import CompanyAttr, Filters, MoneyCell, Org, Selection
 from agrokontur.domain.money import PART_CONFLICT, aggregate, format_millions
 from agrokontur.domain.populations import Populations, company_filter_active, education_filter_active, populations
-from agrokontur.domain.status import label as status_label
+from agrokontur.domain.status import marker_label
 from agrokontur.geo.contours import Catalog, outline_and_mask
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -128,7 +128,6 @@ def filters_from(values: dict, year: int | None) -> Filters:
         profit_filled=bool(values.get("profit_filled")),
         headcount_min=_optional_number(values.get("headcount_min")),
         headcount_max=_optional_number(values.get("headcount_max")),
-        sample_only=bool(values.get("sample_only", False)),
         kinds=set(values.get("kinds") or []),
         founders=set(values.get("founders") or []),
         ownerships=set(values.get("ownerships") or []),
@@ -241,6 +240,7 @@ HIDDEN_ORG_FIELDS = frozenset(
         "parent_row_id",
         "settlement_code",
         "subject_code",
+        "in_sample",
     }
 )
 
@@ -411,10 +411,10 @@ def _indicator_text(
     return _format_indicator(code, next(iter(amounts)))
 
 
-def _status_text(status: str) -> str:
-    if status == "on_map":
+def _status_text(org: Org) -> str:
+    if org.status == "on_map":
         return "На карте"
-    return f"метки нет: {status_label(status)}"
+    return f"метки нет: {marker_label(org)}"
 
 
 def _org_text(org: Org, name: str) -> str:
@@ -632,7 +632,7 @@ def company_column_records(
         record: dict[str, str] = {}
         for name in visible_org_fields():
             record[ORG_COLUMN_TITLES[name]] = _org_text(org, name)
-        record[STATUS_COLUMN] = _status_text(org.status)
+        record[STATUS_COLUMN] = _status_text(org)
         extra = built.get(org.row_id, {})
         for title in titles:
             record[title] = extra.get(title, "")
@@ -713,7 +713,7 @@ def org_table_records(
         record: dict[str, str] = {}
         for name in visible_org_fields():
             record[ORG_COLUMN_TITLES[name]] = _org_text(org, name)
-        record[STATUS_COLUMN] = _status_text(org.status)
+        record[STATUS_COLUMN] = _status_text(org)
         extra = attr_by_row.get(org.row_id, {})
         for title in attr_titles:
             record[title] = extra.get(title, "")
@@ -770,7 +770,7 @@ def build_org_card(
         if not text:
             continue
         lines.append(CardLine(ORG_COLUMN_TITLES[name], text))
-    lines.append(CardLine(STATUS_COLUMN, _status_text(org.status)))
+    lines.append(CardLine(STATUS_COLUMN, _status_text(org)))
     if org.exclude_reason.strip():
         lines.append(CardLine("Причина исключения", org.exclude_reason.strip()))
     if org.parent_row_id.strip():
