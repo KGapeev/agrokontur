@@ -154,21 +154,30 @@ def _picked(event) -> list[int]:
     return list(rows or [])
 
 
-def _card(title: str, value: str, sub: str, bar: str) -> str:
+def _card(title: str, value: str, sub: str, kind: str, *, money: bool = False) -> str:
+    extra = f" ak-card--money ak-{kind}" if money else ""
     return (
-        f'<div class="ak-card"><div class="ak-bar ak-{bar}"></div>'
+        f'<div class="ak-card{extra}">'
         f'<div class="ak-kicker">{html.escape(title)}</div>'
         f'<div class="ak-value">{value}</div>'
-        f'<div class="ak-sub">{sub}</div></div>'
+        f'<div class="ak-sub">{sub}</div>'
+        f'<div class="ak-track"><i class="ak-{kind}"></i></div></div>'
     )
 
 
-def _money_card(title: str, result, message: str, sites: int, *, millions: bool = True) -> str:
+def _empty(title: str, text: str) -> None:
+    st.markdown(
+        f'<div class="ak-empty"><h3>{html.escape(title)}</h3><p>{html.escape(text)}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _money_card(title: str, result, message: str, sites: int, kind: str, *, millions: bool = True) -> str:
     years = ", ".join(f"{year}: {count}" for year, count in result.years.items())
     if message == "нет компаний в расчёте":
-        return _card(title, message, "показатель не заменяется нулём", "blue")
+        return _card(title, message, "показатель не заменяется нулём", kind, money=True)
     if message:
-        return _card(title, html.escape(message), "сумма не заменяется нулём", "blue")
+        return _card(title, html.escape(message), "сумма не заменяется нулём", kind, money=True)
     if millions:
         value = result.total_text
         unit = f"млн руб. · медиана {html.escape(result.median_text)}"
@@ -180,7 +189,7 @@ def _money_card(title: str, result, message: str, sites: int, *, millions: bool 
     if years:
         sub += f"<br>{html.escape(years)}"
     sub += f"<br>площадок в реестре: {sites}"
-    return _card(title, html.escape(value), sub, "blue")
+    return _card(title, html.escape(value), sub, kind, money=True)
 
 
 def render(conn: sqlite3.Connection) -> None:
@@ -370,14 +379,15 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     base = populations(orgs, selection, financials=financials)
     left, right = st.columns([1, 2.3], gap="medium")
     with left:
-        st.markdown("**Слои**")
-        _checkbox("СУЗы", "type_suz", True)
-        _checkbox("Вузы", "type_vuz", True)
-        _checkbox("Компании", "type_company", True)
-        _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
-        filters, filter_error = _filter_widgets(base, financials, meta)
-        if filter_error:
-            st.error(filter_error)
+        with st.container(key="filters"):
+            st.markdown("**Слои**")
+            _checkbox("СУЗы", "type_suz", True)
+            _checkbox("Вузы", "type_vuz", True)
+            _checkbox("Компании", "type_company", True)
+            _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
+            filters, filter_error = _filter_widgets(base, financials, meta)
+            if filter_error:
+                st.error(filter_error)
     view = build_slice(
         orgs,
         financials,
@@ -471,14 +481,15 @@ def _filter_widgets(base, financials, meta):
     error = ""
     year = None
     if meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"]:
+        years = sorted({cell.year for cell in financials if cell.year})
+        choices = ["последний год"] + [str(item) for item in years]
+        if st.session_state.year_choice not in choices:
+            st.session_state.year_choice = "последний год"
+        st.segmented_control("Год показателя", choices, key="year_choice", width="stretch")
+        chosen = st.session_state.get("year_choice") or "последний год"
+        if chosen != "последний год":
+            year = int(chosen)
         with st.expander("Компании"):
-            years = sorted({cell.year for cell in financials})
-            choices = ["последний год"] + [str(item) for item in years]
-            if st.session_state.year_choice not in choices:
-                st.session_state.year_choice = "последний год"
-            st.selectbox("Год показателя", choices, key="year_choice")
-            if st.session_state.year_choice != "последний год":
-                year = int(st.session_state.year_choice)
             st.checkbox("Только выборка из нового файла", key="sample_only")
             if meta["show_revenue"]:
                 st.text_input("Выручка от, млн руб.", key="rev_min")
@@ -590,20 +601,23 @@ def _org_dialog_if_selected(view, orgs, financials, attrs) -> None:
 def _metrics(view, financials) -> None:
     header = view.header
     cards = [
-        _card("СУЗы", str(header.suz_map), f"на карте · в реестре {header.suz_registry}", "green"),
-        _card("Вузы", str(header.vuz_map), f"на карте · в реестре {header.vuz_registry}", "green"),
-        _card("Компании", str(header.company_map), f"на карте · в реестре {header.company_registry}", "green"),
-        _card("Площадок на одну образовательную", header.ratio_text, "отношение компаний реестра к СУЗам и вузам", "cyan"),
-        _card("Доля на карте", header.share_text, "строки с меткой от строк реестра", "cyan"),
+        _card("СУЗы", str(header.suz_map), f"на карте · в реестре {header.suz_registry}", "suz"),
+        _card("Вузы", str(header.vuz_map), f"на карте · в реестре {header.vuz_registry}", "vuz"),
+        _card("Компании", str(header.company_map), f"на карте · в реестре {header.company_registry}", "company"),
+        _card("Площадок на одну образовательную", header.ratio_text, "отношение компаний реестра к СУЗам и вузам", "ratio"),
+        _card("Доля на карте", header.share_text, "строки с меткой от строк реестра", "ratio"),
     ]
+    money = []
     sites = header.company_registry
     if header.show_revenue:
-        cards.append(_money_card("Выручка", header.revenue, header.revenue_message, sites))
+        money.append(_money_card("Выручка", header.revenue, header.revenue_message, sites, "rev"))
     if header.show_profit:
-        cards.append(_money_card("Прибыль", header.profit, header.profit_message, sites))
+        money.append(_money_card("Прибыль", header.profit, header.profit_message, sites, "profit"))
     if header.show_headcount:
-        cards.append(_money_card("Численность", header.headcount, "", sites, millions=False))
+        money.append(_money_card("Численность", header.headcount, "", sites, "head", millions=False))
     st.markdown('<div class="ak-grid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+    if money:
+        st.markdown('<div class="ak-grid ak-grid--money">' + "".join(money) + "</div>", unsafe_allow_html=True)
     _company_chart(view)
     render_yearly_charts(view.pops.registry, financials, show_revenue=view.header.show_revenue, show_profit=view.header.show_profit, show_headcount=view.header.show_headcount)
 
@@ -655,7 +669,7 @@ def _signals(view) -> None:
     if view.header.signal_note:
         st.caption(view.header.signal_note)
     if not view.header.signal_list:
-        st.write("Сигналов по порогам нет.")
+        _empty("Сигналов нет", "По порогам этой территории разбирать нечего.")
         return
     for item in view.header.signal_list:
         st.markdown(f'<div class="ak-card ak-signal">{html.escape(item.text)}</div>', unsafe_allow_html=True)
@@ -679,7 +693,7 @@ def _tables(view, financials, attrs) -> None:
 
 def _org_table(rows, key: str, company: bool, view, financials, attrs) -> None:
     if not rows:
-        st.write("В срезе нет строк")
+        _empty("В срезе нет строк", "Смягчите фильтр или выберите другую территорию.")
         return
     ordered, records = org_table_records(
         rows,
@@ -876,7 +890,7 @@ def _columns(path: Path) -> list[str]:
 def _queue(conn: sqlite3.Connection, user, editable: bool) -> None:
     drafts = list(conn.execute("SELECT * FROM version WHERE state='draft' ORDER BY id DESC"))
     if not drafts:
-        st.write("Черновиков нет.")
+        _empty("Черновиков нет", "Новый файл появится здесь после загрузки.")
         return
     labels = {f"черновик {row['id']}": int(row["id"]) for row in drafts}
     draft_id = labels[st.selectbox("Черновик", list(labels))]

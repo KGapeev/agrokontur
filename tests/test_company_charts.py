@@ -173,12 +173,14 @@ def test_yearly_chart_skips_hidden_profit_and_empty_slice():
 
 
 def test_yearly_chart_colors_stay_in_palette():
-    allowed = {"#5858F8", "#9CD83C", "#5FC9E5", "#4D5759", "#E4E4E4", "#FFFFFF"}
+    allowed = {"#5858F8", "#4F7F0F", "#9A6400", "#5FC9E5", "#237F99", "#4D5759", "#FFFFFF"}
     built = yearly_chart_figures(example_orgs(), example_financials())
     for _title, _unit, figure in built:
-        assert figure.data[0].marker.color in allowed
+        color = figure.data[0].marker.color
+        colors = color if isinstance(color, (list, tuple)) else [color]
+        assert set(colors) <= allowed
         assert figure.layout.font.color in allowed
-        assert figure.layout.yaxis.gridcolor in allowed
+        assert figure.layout.yaxis.gridcolor.replace(" ", "") == "rgba(77,87,89,.12)"
         assert figure.layout.paper_bgcolor in {"rgba(0,0,0,0)", "rgba(0, 0, 0, 0)"}
 
 

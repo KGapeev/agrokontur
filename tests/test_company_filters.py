@@ -143,7 +143,7 @@ def test_hide_others_with_company_filters():
 
 def test_filter_widgets_year_is_first():
     source = (ROOT / "src" / "agrokontur" / "ui" / "screen.py").read_text(encoding="utf-8")
-    assert source.index('st.selectbox("Год показателя"') < source.index('st.text_input("Выручка от, млн руб."')
+    assert source.index("Год показателя") < source.index('st.text_input("Выручка от, млн руб."')
 
 
 def test_search_by_inn_and_name():

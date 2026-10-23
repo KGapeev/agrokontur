@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from decimal import Decimal
 
 import plotly.graph_objects as go
@@ -15,12 +16,13 @@ EMPTY_SLICE = "В срезе нет организаций"
 NO_DATA = "нет данных"
 GAP = "нет значения"
 
-# Цвета этого этапа — только действующая палитра. Оттенки брифа подключает редизайн.
 _INDIGO = "#5858F8"
-_LIME = "#9CD83C"
+_LIME = "#4F7F0F"
+_LIME_NEG = "#9A6400"
 _CYAN = "#5FC9E5"
+_CYAN_LINE = "#237F99"
 _INK = "#4D5759"
-_GRID = "#E4E4E4"
+_GRID = "rgba(77,87,89,.12)"
 _BAR = {
     "revenue": _INDIGO,
     "profit": _LIME,
@@ -28,6 +30,7 @@ _BAR = {
     "gross": _LIME,
     "headcount": _CYAN,
 }
+_SIGNED = frozenset({"profit", "sales_profit", "gross"})
 
 
 def _money_key(org: Org) -> str:
@@ -178,16 +181,32 @@ def _figure(code: str, points: tuple) -> go.Figure:
         xs.append(str(year) if yearly and year is not None else "на дату файла")
         ys.append(bar_height(amount, display))
         labels.append(_label(amount, display, n, median=not additive))
+    base = _BAR.get(code, _INDIGO if display != "count" else _CYAN)
+    if code in _SIGNED:
+        marker = [_LIME_NEG if value is not None and value < 0 else base for value in ys]
+    else:
+        marker = base
     figure = go.Figure(
         go.Bar(
             x=xs,
             y=ys,
-            marker_color=_BAR.get(code, _INDIGO if display != "count" else _CYAN),
+            marker_color=marker,
             customdata=labels,
             hovertemplate="%{x}<br>%{customdata}<extra></extra>",
             cliponaxis=False,
         )
     )
+    if code == "headcount":
+        figure.add_trace(
+            go.Scatter(
+                x=xs,
+                y=ys,
+                mode="lines+markers",
+                line={"color": _CYAN_LINE, "width": 2},
+                marker={"size": 8, "color": _CYAN_LINE},
+                hoverinfo="skip",
+            )
+        )
     figure.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -264,7 +283,11 @@ def render_yearly_charts(
         show_headcount=show_headcount,
     )
     if isinstance(built, str):
-        st.write(built)
+        st.markdown(
+            f'<div class="ak-empty"><h3>{html.escape(built)}</h3>'
+            "<p>Пропуск столбца — нет значения, не ноль.</p></div>",
+            unsafe_allow_html=True,
+        )
         return
     st.caption("Пропуск столбца — нет значения, не ноль. Настоящий ноль остаётся нулём.")
     for start in range(0, len(built), 3):
