@@ -38,6 +38,7 @@ class Slice:
     areas: dict = field(default_factory=lambda: {"type": "FeatureCollection", "features": []})
     area_lines: dict = field(default_factory=lambda: {"type": "FeatureCollection", "features": []})
     population_legend: list = field(default_factory=list)
+    population_style: dict = field(default_factory=dict)
 
 
 def _moscow(iso: str | None) -> datetime | None:

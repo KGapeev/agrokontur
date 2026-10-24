@@ -9,6 +9,7 @@ from agrokontur.domain.models import Filters, Org, Selection
 from agrokontur.domain.populations import populations
 from agrokontur.geo.contours import catalog
 from agrokontur.geo.municipal import assign_municipalities, map_areas, match_population, population_color
+from agrokontur.geo.population_scale import POPULATION_SCALE
 from agrokontur.ingest.population import read_population_file
 from agrokontur.ui.screen import _areas_for
 from agrokontur.ui.view import build_slice, resolve_territory
@@ -124,17 +125,20 @@ def test_population_file_colors_the_scale_and_matches_polygons():
     matched = match_population(book.municipalities, rows, book)
     assert len(matched) >= 1500
     positives = [value for value in matched.values() if value > 0]
-    assert population_color(0, positives) == "#E4E4E4"
+    assert population_color(0, positives) == POPULATION_SCALE.zero_color
     low = population_color(min(positives), positives)
     high = population_color(max(positives), positives)
+    assert low == POPULATION_SCALE.stops[0].color
+    assert high == POPULATION_SCALE.stops[-1].color
     assert low != high
-    assert high.upper().endswith("E10600")
     areas = book.municipalities_of(book.match_subject("Московская область").code)
     local = match_population(areas, rows, book)
     fills, lines, legend = map_areas(areas, local, True)
     assert lines["features"]
     assert any("fill" in feature["properties"] for feature in fills["features"])
-    assert legend[0]["label"] == "0 жителей"
+    assert legend[0]["label"] == POPULATION_SCALE.zero_label
+    painted = next(feature for feature in fills["features"] if "fill" in feature["properties"])
+    assert painted["properties"]["fill_opacity"] == POPULATION_SCALE.fill_opacity
     assert any("нет сведений" in item["label"] for item in legend)
 
 

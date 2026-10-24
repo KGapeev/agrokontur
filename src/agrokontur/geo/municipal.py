@@ -11,6 +11,7 @@ from shapely.strtree import STRtree
 from agrokontur.domain.models import Org
 from agrokontur.domain.textnorm import fold
 from agrokontur.geo.contours import Catalog, Territory, for_display
+from agrokontur.geo.population_scale import POPULATION_SCALE, PopulationScale, ScaleStop
 
 _NAME_TOKENS = (
     "муниципальное образование город",
@@ -33,7 +34,12 @@ _REGION_TOKENS = (
 )
 
 
-def map_areas(areas: list[Territory], matched: dict[str, int], enabled: bool) -> tuple[dict, dict, list[dict[str, str]]]:
+def map_areas(
+    areas: list[Territory],
+    matched: dict[str, int],
+    enabled: bool,
+    scale: PopulationScale = POPULATION_SCALE,
+) -> tuple[dict, dict, list[dict[str, str]]]:
     """Линии МО и, если переключатель включён, заливка. Пустая численность не красится в ноль."""
 
     lines = []
@@ -50,14 +56,15 @@ def map_areas(areas: list[Territory], matched: dict[str, int], enabled: bool) ->
         lines.append({"type": "Feature", "properties": props, "geometry": geometry})
         if not enabled:
             continue
-        color = population_color(matched.get(area.code), positives)
+        paint = population_paint(matched.get(area.code), positives, scale)
         fill_props = dict(props)
-        if color:
-            fill_props["fill"] = color
+        if paint is not None:
+            fill_props["fill"] = paint.color
+            fill_props["fill_opacity"] = paint.opacity
             fill_props["population"] = matched.get(area.code)
         fills.append({"type": "Feature", "properties": fill_props, "geometry": geometry})
     empty = {"type": "FeatureCollection", "features": []}
-    legend = population_legend(positives) if enabled else []
+    legend = population_legend(positives, scale) if enabled else []
     return (
         {"type": "FeatureCollection", "features": fills} if fills else empty,
         {"type": "FeatureCollection", "features": lines} if lines else empty,
@@ -142,47 +149,144 @@ def _loose(left: str, right: str) -> bool:
     return False
 
 
-def population_color(value: int | None, positives: list[int]) -> str | None:
-    """0 — серый. Дальше логарифм от зелёного к красному: численность отличается на порядки."""
+class PopulationPaint:
+    """Цвет и прозрачность одного полигона. Оба числа приходят из шкалы."""
+
+    __slots__ = ("color", "opacity")
+
+    def __init__(self, color: str, opacity: float) -> None:
+        self.color = color
+        self.opacity = opacity
+
+
+def population_color(
+    value: int | None,
+    positives: list[int],
+    scale: PopulationScale = POPULATION_SCALE,
+) -> str | None:
+    paint = population_paint(value, positives, scale)
+    return None if paint is None else paint.color
+
+
+def population_paint(
+    value: int | None,
+    positives: list[int],
+    scale: PopulationScale = POPULATION_SCALE,
+) -> PopulationPaint | None:
+    """Нет сведения — без заливки. Ноль и положительные значения красит шкала."""
 
     if value is None:
         return None
     if value <= 0:
-        return "#E4E4E4"
-    if not positives:
-        return "#2F9E44"
-    low = min(positives)
-    high = max(positives)
-    if high <= low:
-        return "#2F9E44"
-    span = math.log(high) - math.log(max(low, 1))
-    if span <= 0:
-        return "#2F9E44"
-    ratio = (math.log(max(value, 1)) - math.log(max(low, 1))) / span
-    ratio = min(1.0, max(0.0, ratio))
-    if ratio < 0.5:
-        return _mix("#7DCEA0", "#1E8C3A", ratio / 0.5)
-    return _mix("#1E8C3A", "#E10600", (ratio - 0.5) / 0.5)
+        return PopulationPaint(scale.zero_color, scale.fill_opacity)
+    if scale.mode == "thresholds":
+        return _threshold_paint(value, scale)
+    if scale.mode != "log":
+        raise ValueError(f"POPULATION_SCALE.mode must be 'log' or 'thresholds', got {scale.mode!r}")
+    return _log_paint(value, positives, scale)
 
 
-def population_legend(positives: list[int]) -> list[dict[str, str]]:
-    rows = [{"color": "#E4E4E4", "label": "0 жителей"}]
-    if not positives:
-        rows.append({"color": "#FFFFFF", "label": "нет сведений"})
-        return rows
-    low = min(positives)
-    high = max(positives)
-    mid = int(round(math.exp((math.log(max(low, 1)) + math.log(max(high, 1))) / 2)))
-    rows.append({"color": population_color(low, positives) or "#7DCEA0", "label": f"от {_people(low)}"})
-    if low != high:
-        rows.append({"color": population_color(mid, positives) or "#1E8C3A", "label": f"около {_people(mid)}"})
-        rows.append({"color": population_color(high, positives) or "#E10600", "label": f"до {_people(high)}"})
-    rows.append({"color": "#FFFFFF", "label": "нет сведений"})
+def population_legend(
+    positives: list[int],
+    scale: PopulationScale = POPULATION_SCALE,
+) -> list[dict[str, str]]:
+    rows = [{"color": scale.zero_color, "label": scale.zero_label}]
+    if scale.mode == "thresholds":
+        for stop in sorted(scale.stops, key=lambda item: item.at):
+            rows.append({"color": stop.color, "label": _label(stop.label, stop.at)})
+    elif scale.mode == "log":
+        rows.extend(_log_legend(positives, scale))
+    else:
+        raise ValueError(f"POPULATION_SCALE.mode must be 'log' or 'thresholds', got {scale.mode!r}")
+    rows.append({"color": scale.unknown_swatch, "label": scale.unknown_label})
     return rows
 
 
-def _people(value: int) -> str:
-    return f"{value:,}".replace(",", " ")
+def _log_paint(value: int, positives: list[int], scale: PopulationScale) -> PopulationPaint:
+    if not positives or not scale.stops:
+        return PopulationPaint(scale.flat_color, scale.fill_opacity)
+    low = min(positives)
+    high = max(positives)
+    if high <= low:
+        return PopulationPaint(scale.flat_color, scale.fill_opacity)
+    span = math.log(high) - math.log(max(low, 1))
+    if span <= 0:
+        return PopulationPaint(scale.flat_color, scale.fill_opacity)
+    ratio = (math.log(max(value, 1)) - math.log(max(low, 1))) / span
+    return _interpolate(min(1.0, max(0.0, ratio)), scale)
+
+
+def _log_legend(positives: list[int], scale: PopulationScale) -> list[dict[str, str]]:
+    if not positives or not scale.stops:
+        return []
+    low = min(positives)
+    high = max(positives)
+    ordered = sorted(scale.stops, key=lambda item: item.at)
+    if high <= low:
+        return [{"color": scale.flat_color, "label": _label(ordered[0].label, low)}]
+    rows = []
+    for stop in ordered:
+        value = _value_at(low, high, stop.at)
+        rows.append({"color": stop.color, "label": _label(stop.label, value)})
+    return rows
+
+
+def _threshold_paint(value: int, scale: PopulationScale) -> PopulationPaint:
+    if not scale.stops:
+        return PopulationPaint(scale.flat_color, scale.fill_opacity)
+    ordered = sorted(scale.stops, key=lambda item: item.at)
+    chosen = ordered[0]
+    for stop in ordered:
+        if value >= stop.at:
+            chosen = stop
+    return _stop_paint(chosen, scale)
+
+
+def _interpolate(ratio: float, scale: PopulationScale) -> PopulationPaint:
+    ordered = sorted(scale.stops, key=lambda item: item.at)
+    if ratio <= ordered[0].at:
+        return _stop_paint(ordered[0], scale)
+    if ratio >= ordered[-1].at:
+        return _stop_paint(ordered[-1], scale)
+    for left, right in zip(ordered, ordered[1:], strict=True):
+        if left.at <= ratio <= right.at:
+            span = right.at - left.at
+            local = 0.0 if span <= 0 else (ratio - left.at) / span
+            if local <= 1e-9:
+                return _stop_paint(left, scale)
+            if local >= 1 - 1e-9:
+                return _stop_paint(right, scale)
+            opacity = _mix_opacity(left, right, local, scale.fill_opacity)
+            return PopulationPaint(_mix(left.color, right.color, local), opacity)
+    return _stop_paint(ordered[-1], scale)
+
+
+def _stop_paint(stop: ScaleStop, scale: PopulationScale) -> PopulationPaint:
+    opacity = scale.fill_opacity if stop.opacity is None else stop.opacity
+    return PopulationPaint(stop.color, opacity)
+
+
+def _mix_opacity(left: ScaleStop, right: ScaleStop, ratio: float, fallback: float) -> float:
+    start = fallback if left.opacity is None else left.opacity
+    end = fallback if right.opacity is None else right.opacity
+    return start + (end - start) * ratio
+
+
+def _value_at(low: int, high: int, fraction: float) -> int:
+    start = math.log(max(low, 1))
+    end = math.log(max(high, 1))
+    return int(round(math.exp(start + (end - start) * fraction)))
+
+
+def _label(template: str, value: float) -> str:
+    return (template or "{value}").replace("{value}", _people(value))
+
+
+def _people(value: float) -> str:
+    number = int(value) if float(value).is_integer() else value
+    if isinstance(number, int):
+        return f"{number:,}".replace(",", " ")
+    return f"{number:,.1f}".replace(",", " ")
 
 
 def _mix(start: str, end: str, ratio: float) -> str:

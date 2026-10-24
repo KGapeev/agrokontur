@@ -96,8 +96,8 @@
         type: "fill",
         source: "areas",
         paint: {
-          "fill-color": ["coalesce", ["get", "fill"], "#E4E4E4"],
-          "fill-opacity": ["case", ["has", "fill"], 0.72, 0]
+          "fill-color": ["coalesce", ["get", "fill"], "transparent"],
+          "fill-opacity": ["case", ["has", "fill"], ["coalesce", ["get", "fill_opacity"], 0], 0]
         }
       });
       map.addLayer({
@@ -208,9 +208,12 @@
         return;
       }
       box.style.display = "flex";
-      const title = document.createElement("div");
-      title.textContent = "Население, лог. шкала";
-      box.appendChild(title);
+      const style = (spec && spec.population_style) || {};
+      if (style.title) {
+        const title = document.createElement("div");
+        title.textContent = style.title;
+        box.appendChild(title);
+      }
       rows.forEach((row) => {
         const line = document.createElement("div");
         const swatch = document.createElement("i");

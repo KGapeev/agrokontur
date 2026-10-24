@@ -30,6 +30,7 @@ from agrokontur.domain.territory import coordinate_ok
 from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
 from agrokontur.geo.contours import UNAPPROVED, catalog
 from agrokontur.geo.municipal import map_areas, match_population
+from agrokontur.geo.population_scale import POPULATION_SCALE, population_style
 from agrokontur.ingest.population import load_population
 from agrokontur.ingest.place import attach_contours, refresh_status
 from agrokontur.ingest.publish import (
@@ -538,11 +539,7 @@ def _territory_widgets(book):
 
 def _population_toggle(has_rows: bool) -> None:
     if has_rows:
-        st.toggle(
-            "Население",
-            key="population",
-            help="Заливка муниципальных округов по численности. Шкала логарифмическая: число жителей отличается на порядки.",
-        )
+        st.toggle("Население", key="population", help=POPULATION_SCALE.toggle_help)
         return
     st.session_state.population = False
     st.toggle(
@@ -562,6 +559,7 @@ def _attach_areas(view, book, selection, population_rows) -> None:
     view.areas = fills
     view.area_lines = lines
     view.population_legend = legend
+    view.population_style = population_style() if legend else {}
     if st.session_state.get("population") and not population_rows:
         view.note = (view.note + " " if view.note else "") + "Нет данных о населении."
     elif st.session_state.get("population") and population_rows and not areas:
@@ -679,6 +677,7 @@ def _draw_map(view) -> None:
         "areas": view.areas,
         "area_lines": view.area_lines,
         "population_legend": view.population_legend,
+        "population_style": view.population_style,
         "points": view.points,
         "icons": _icons(),
         "selected": st.session_state.get("selected") or "",
