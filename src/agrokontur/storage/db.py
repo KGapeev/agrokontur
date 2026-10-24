@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS org (
     address TEXT NOT NULL,
     subject_code TEXT,
     subject_name TEXT,
+    municipal_code TEXT,
+    municipal_name TEXT,
     settlement TEXT,
     settlement_code TEXT,
     status TEXT NOT NULL,
@@ -131,6 +133,13 @@ CREATE TABLE IF NOT EXISTS company_attr (
     PRIMARY KEY (version_id, row_id, title)
 );
 CREATE INDEX IF NOT EXISTS ix_financial_vi ON financial(version_id, indicator, year);
+CREATE TABLE IF NOT EXISTS population (
+    oktmo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    region TEXT NOT NULL,
+    population INTEGER NOT NULL,
+    PRIMARY KEY (oktmo, name, region)
+);
 """
 
 
@@ -149,6 +158,11 @@ def init_db(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(auth_guard)")}
     if "window_start" not in columns:
         conn.execute("ALTER TABLE auth_guard ADD COLUMN window_start TEXT")
+    org_columns = {row[1] for row in conn.execute("PRAGMA table_info(org)")}
+    if "municipal_code" not in org_columns:
+        conn.execute("ALTER TABLE org ADD COLUMN municipal_code TEXT")
+    if "municipal_name" not in org_columns:
+        conn.execute("ALTER TABLE org ADD COLUMN municipal_name TEXT")
     conn.execute(
         """
         CREATE TRIGGER IF NOT EXISTS journal_no_rewrite
@@ -179,6 +193,8 @@ def _org_from_row(row: sqlite3.Row) -> Org:
         status=row["status"],
         subject_code=row["subject_code"] or "",
         subject_name=row["subject_name"] or "",
+        municipal_code=row["municipal_code"] or "",
+        municipal_name=row["municipal_name"] or "",
         inn=row["inn"],
         short_name=row["short_name"] or "",
         settlement=row["settlement"] or "",
@@ -313,10 +329,11 @@ def save_rows(
         """
         INSERT INTO org (
             version_id, row_id, type, name, short_name, inn, ogrn, address, subject_code, subject_name,
+            municipal_code, municipal_name,
             settlement, settlement_code, status, kind, is_branch, parent_row_id, founder, ownership,
             org_status, website, phone, segment, okved, accepted_without_inn, revenue_sign_confirmed,
             lat, lon, precision, coord_source, exclude_reason
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         [
             (
@@ -330,6 +347,8 @@ def save_rows(
                 org.address,
                 org.subject_code,
                 org.subject_name,
+                org.municipal_code,
+                org.municipal_name,
                 org.settlement,
                 org.settlement_code,
                 org.status,

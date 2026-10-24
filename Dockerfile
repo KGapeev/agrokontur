@@ -22,9 +22,10 @@ COPY src ./src
 # Файл библиотеки содержит нулевые байты и при копировании с Windows обрезался.
 # В образ он попадает сжатым и распаковывается уже внутри.
 RUN python -c "import gzip, pathlib; root=pathlib.Path('/app/src/agrokontur/ui/map_component/frontend'); blob=gzip.decompress((root/'maplibre-gl.js.gz').read_bytes()); target=root/'maplibre-gl.js'; target.write_bytes(blob); (root/'maplibre-gl.js.gz').unlink(); assert len(blob)>900_000, len(blob)"
-COPY data/contours/territories.gpkg data/contours/districts.csv data/contours/subject_district.csv data/contours/settlements.csv data/contours/
+COPY data/contours/territories.gpkg data/contours/municipalities.gpkg data/contours/districts.csv data/contours/subject_district.csv data/contours/settlements.csv data/contours/
 # Все xlsx из data/raw. Имя файла выборки не зашито: его ищет код по слову «выборк» или по AGRO_SAMPLE_FILE.
-COPY data/raw/*.xlsx data/raw/
+# csv — таблица населения, если она лежит рядом.
+COPY data/raw/*.xlsx data/raw/*.csv data/raw/
 COPY .streamlit ./.streamlit
 
 RUN useradd --uid 10001 --create-home --home-dir /home/app app \

@@ -14,6 +14,8 @@ class Org:
     status: str
     subject_code: str = ""
     subject_name: str = ""
+    municipal_code: str = ""
+    municipal_name: str = ""
     inn: str | None = None
     short_name: str = ""
     settlement: str = ""
@@ -95,7 +97,14 @@ class Selection:
     subject_codes: set[str] | None = None
     settlement_code: str = ""
     settlement_name: str = ""
+    municipal_code: str = ""
+    municipal_name: str = ""
 
     @property
     def is_russia(self) -> bool:
-        return self.subject_codes is None and not self.settlement_code and not self.settlement_name
+        return (
+            self.subject_codes is None
+            and not self.settlement_code
+            and not self.settlement_name
+            and not self.municipal_code
+        )

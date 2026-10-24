@@ -14,7 +14,7 @@ from agrokontur.domain.models import CompanyAttr, Filters, MoneyCell, Org, Selec
 from agrokontur.domain.money import PART_CONFLICT, aggregate, format_millions
 from agrokontur.domain.populations import Populations, company_filter_active, education_filter_active, populations
 from agrokontur.domain.status import marker_label
-from agrokontur.geo.contours import Catalog, outline_and_mask
+from agrokontur.geo.contours import Catalog, outline_and_mask, polygonal
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 EMPTY = {"type": "FeatureCollection", "features": []}
@@ -35,6 +35,9 @@ class Slice:
     outline: dict | None
     mask: dict | None
     points: dict[str, dict]
+    areas: dict = field(default_factory=lambda: {"type": "FeatureCollection", "features": []})
+    area_lines: dict = field(default_factory=lambda: {"type": "FeatureCollection", "features": []})
+    population_legend: list = field(default_factory=list)
 
 
 def _moscow(iso: str | None) -> datetime | None:
@@ -141,19 +144,42 @@ def resolve_territory(
     district_code: str | None,
     subject_code: str | None,
     settlement_code: str | None,
+    municipal_code: str | None = None,
 ) -> tuple[Selection, list, str, str, str]:
     if not district_code:
         return Selection(), [], "russia", "Россия", ""
     district_name = book.districts.get(district_code, district_code)
     subjects = book.subjects_of(district_code)
     if not subject_code:
-        geoms = [item.geom for item in subjects if item.geom is not None]
+        union = book.district_geom(district_code)
+        geoms = [union] if union is not None else [item.geom for item in subjects if item.geom is not None]
         codes = {item.code for item in subjects}
         title = f"Россия / {district_name}"
         return Selection(subject_codes=codes), geoms, f"district:{district_code}", title, ""
     subject = book.by_code(subject_code)
     subject_name = subject.name if subject else subject_code
     title = f"Россия / {district_name} / {subject_name}"
+    if municipal_code:
+        municipal = book.by_code(municipal_code)
+        municipal_name = municipal.name if municipal else municipal_code
+        title = f"{title} / {municipal_name}"
+        note = ""
+        if municipal is None or municipal.geom is None:
+            note = "у муниципального округа нет полигона"
+            geoms = [subject.geom] if subject and subject.geom is not None else []
+        else:
+            geoms = [municipal.geom]
+        return (
+            Selection(
+                subject_codes={subject_code},
+                municipal_code=municipal_code,
+                municipal_name=municipal_name,
+            ),
+            geoms,
+            f"municipal:{municipal_code}",
+            title,
+            note,
+        )
     if not settlement_code:
         geoms = [subject.geom] if subject and subject.geom is not None else []
         return Selection(subject_codes={subject_code}), geoms, f"subject:{subject_code}", title, ""
@@ -179,10 +205,11 @@ def resolve_territory(
 def _visual(geoms: list):
     prepared = []
     for geom in geoms:
-        if geom is None or geom.is_empty:
+        fixed = polygonal(geom)
+        if fixed is None or fixed.is_empty:
             continue
         # Упрощение только для заливки. Покрытие точки считается по исходной геометрии.
-        prepared.append(geom.simplify(0.02, preserve_topology=True))
+        prepared.append(fixed.simplify(0.02, preserve_topology=True))
     return prepared
 
 
@@ -240,6 +267,7 @@ HIDDEN_ORG_FIELDS = frozenset(
         "parent_row_id",
         "settlement_code",
         "subject_code",
+        "municipal_code",
         "in_sample",
     }
 )
@@ -252,6 +280,7 @@ ORG_COLUMN_TITLES = {
     "ogrn": "ОГРН",
     "address": "Адрес",
     "subject_name": "Субъект",
+    "municipal_name": "Муниципальный округ",
     "settlement": "Населённый пункт",
     "phone": "Телефон",
     "website": "Сайт",
@@ -278,6 +307,7 @@ FIELD_ORDER = (
     "ogrn",
     "address",
     "subject_name",
+    "municipal_name",
     "settlement",
     "phone",
     "website",

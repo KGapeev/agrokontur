@@ -5,7 +5,9 @@ from __future__ import annotations
 DEFAULTS = {
     "dist": "Россия",
     "subject": "",
+    "municipal": "",
     "settlement": "",
+    "population": False,
     "search": "",
     "year_choice": "последний год",
     "rev_min": "",

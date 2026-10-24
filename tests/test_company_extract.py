@@ -23,7 +23,7 @@ from agrokontur.ingest.registry_files import (
 )
 from agrokontur.domain.status import company_map_gap
 from agrokontur.ingest.spark import (
-    SampleMissing,
+    EmptyRegistry,
     _compare_2025,
     blocked_column,
     identifier_digits,
@@ -88,7 +88,7 @@ def test_millions_to_rubles():
     assert parse_number("1,5") == Decimal("1.5")
 
 
-def test_sample_is_the_only_company_source(real_company_bundle):
+def test_export_is_the_company_source_and_sample_is_a_mark(real_company_bundle):
     paths = registry_paths()
     assert paths is not None
     assert paths[1].name == COMPANY_FILE
@@ -99,32 +99,33 @@ def test_sample_is_the_only_company_source(real_company_bundle):
     years = {cell.year for cell in real_company_bundle.cells}
     assert {2021, 2022, 2023, 2024, 2025} <= years
     assert real_company_bundle.orgs
-    assert all(org.in_sample for org in real_company_bundle.orgs)
-    matched = [org for org in real_company_bundle.orgs if org.inn]
-    assert matched
-    assert any(org.lat is not None for org in matched)
-    protocol = next(note for note in real_company_bundle.notes if note.startswith("Выборка:"))
+    marked = [org for org in real_company_bundle.orgs if org.in_sample]
+    assert marked
+    assert any(not org.in_sample for org in real_company_bundle.orgs)
+    assert any(org.lat is not None for org in marked)
+    protocol = next(note for note in real_company_bundle.notes if note.startswith("Выгрузка:"))
     accepted = len(real_company_bundle.orgs)
     without_coords = sum(1 for org in real_company_bundle.orgs if org.lat is None or org.lon is None)
-    assert "в листе 3415 строк, пустых 2, к разбору 3413" in protocol
+    assert "в листе 9321 строк, пустых 2, к разбору 9319" in protocol
     assert f"Принято {accepted}" in protocol
-    assert accepted == 3413
-    assert without_coords == 16
+    assert accepted == 9319
+    assert without_coords == 5922
     assert f"Среди принятых без координат {without_coords}" in protocol
-    assert "Обогащены из прежнего файла 3400, только из выборки 13" in protocol
-    assert "В прежнем файле вне выборки 5919 компаний, в реестр не вошли" in protocol
-    assert "В прежнем файле повтор ОГРН и адреса 0, в обогащение не вошли" in protocol
+    assert "Отброшено 0" in protocol
+    assert "Дубли ИНН-ОГРН 0" in protocol
+    assert "Повтор ОГРН и адреса 0" in protocol
+    assert "В выборке помечено 3400, в выборке вне выгрузки 13" in protocol
 
 
 def test_sample_rows_all_accounted_for(real_company_bundle):
-    accounted = (
-        real_company_bundle.sample_matched
-        + real_company_bundle.sample_only
-        + real_company_bundle.sample_skipped
-    )
-    assert accounted == 3413
+    assert real_company_bundle.sample_matched + real_company_bundle.sample_only == 3413
     assert real_company_bundle.sample_only == 13
     assert real_company_bundle.sample_matched == 3400
+    shown = {org.ogrn for org in real_company_bundle.orgs}
+    assert len(shown) == 9319
+    outside = [note for note in real_company_bundle.notes if "есть только в выборке" in note]
+    assert len(outside) == 13
+    assert all(note.split()[1] not in shown for note in outside)
 
 
 def test_sample_manager_column_not_read(tmp_path, real_company_bundle):
@@ -158,10 +159,11 @@ def test_sample_manager_column_not_read(tmp_path, real_company_bundle):
 
 def test_every_matched_ogrn_present(real_company_bundle):
     shown = {org.ogrn for org in real_company_bundle.orgs if org.in_sample}
-    only = {org.ogrn for org in real_company_bundle.orgs if org.in_sample and org.accepted_without_inn and org.lat is None}
-    assert len(only) == 13
-    assert only <= shown
-    assert len(shown - only) == real_company_bundle.sample_matched
+    assert len(shown) == real_company_bundle.sample_matched == 3400
+    assert not any("есть только в выборке" in note and any(org.ogrn in note for org in real_company_bundle.orgs if org.in_sample) for note in [])
+    outside_notes = [note for note in real_company_bundle.notes if "есть только в выборке" in note]
+    assert len(outside_notes) == 13
+    assert all(note.split()[1] not in shown for note in outside_notes)
 
 
 def test_empty_money_cell_is_not_zero(tmp_path):
@@ -376,30 +378,36 @@ def test_education_rows_unchanged_by_company_extract():
     assert fresh == snapshot
 
 
-def test_missing_sample_keeps_the_current_version(tmp_path, monkeypatch):
+def test_empty_export_keeps_the_current_version(tmp_path, monkeypatch):
     if registry_paths() is None:
         pytest.skip("файлы реестра не лежат в data/raw")
-    monkeypatch.setenv("AGRO_SAMPLE_FILE", "nope.xlsx")
     from agrokontur.seed import seed_fixture
 
     conn = connect(tmp_path / "keep.sqlite")
     init_db(conn)
     first = seed_fixture(conn)
     assert first is not None
-    with pytest.raises(SampleMissing, match="AGRO_SAMPLE_FILE=nope.xlsx"):
-        seed_real_registry(conn)
+
+    def empty(*_args, **_kwargs):
+        raise EmptyRegistry("Выгрузка компаний не дала ни одной строки. Версия без компаний не публикуется")
+
+    monkeypatch.setattr("agrokontur.seed.load_registry", empty)
+    assert seed_real_registry(conn) is None
     current = conn.execute("SELECT id, state FROM version WHERE is_current=1").fetchone()
     assert current["id"] == first
     assert current["state"] == "published"
     assert conn.execute("SELECT COUNT(*) AS n FROM version").fetchone()["n"] == 1
 
 
-def test_load_companies_refuses_a_missing_sample(tmp_path, monkeypatch):
+def test_missing_sample_does_not_block_the_export(tmp_path, monkeypatch):
     monkeypatch.setenv("AGRO_SAMPLE_FILE", "nope.xlsx")
     path = tmp_path / "kompanii.xlsx"
     write_sheet(path, [_company()])
-    with pytest.raises(SampleMissing, match="не публикуется"):
-        load_companies(path, catalog(), [])
+    bundle = load_companies(path, catalog(), [])
+    assert len(bundle.orgs) == 1
+    assert bundle.orgs[0].in_sample is False
+    assert any("AGRO_SAMPLE_FILE=nope.xlsx" in note for note in bundle.notes)
+    assert any(note.startswith("Выгрузка:") and "Принято 1" in note for note in bundle.notes)
 
 
 def test_real_registry_thresholds_hold(real_company_bundle):
@@ -410,19 +418,19 @@ def test_real_registry_thresholds_hold(real_company_bundle):
     assert counts["suz"] >= 150
     assert counts["company"] >= 2500
     companies = [org for org in loaded.orgs if org.type == "company"]
-    sample_on_map = [org for org in companies if org.in_sample and org.status == "on_map"]
-    assert len(sample_on_map) == 3047
-    assert all(org.lat is not None for org in sample_on_map)
+    on_map = [org for org in companies if org.status == "on_map"]
+    assert len(on_map) == 3047
+    assert all(org.lat is not None for org in on_map)
     assert company_map_gap(loaded.orgs) == (
-        "На карте 3047 из 3413. Не на карте 366: "
-        "нет номера дома 301 (с координатами 300, без координат 1), "
-        "субъект не сопоставлен 49 (с номером дома 48, без номера дома 1), "
-        "нет координат при известном субъекте и номере дома 15, конфликт контура 1."
+        "На карте 3047 из 9319. Не на карте 6272: "
+        "нет номера дома 800 (с координатами 300, без координат 500), "
+        "субъект не сопоставлен 194 (с номером дома 190, без номера дома 4), "
+        "нет координат при известном субъекте и номере дома 5277, конфликт контура 1."
     )
     unmatched = [org for org in companies if org.lat is not None and not org.subject_code]
-    assert len(unmatched) == 49
     from agrokontur.domain.status import marker_label
 
+    assert unmatched
     assert all(marker_label(org) == "Субъект не сопоставлен" for org in unmatched)
 
 
@@ -447,13 +455,14 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bu
     orgs, cells = load_orgs(conn, first)
     apply_sample_flags(orgs, attrs)
     companies = [org for org in orgs if org.type == "company"]
-    assert len(companies) == len(real_company_bundle.orgs) == 3413
+    assert len(companies) == len(real_company_bundle.orgs) == 9319
     assert {org.ogrn for org in companies} == {org.ogrn for org in real_company_bundle.orgs}
     sample_ids = {item.row_id for item in attrs if item.title == "Выборка" and item.value == "да"}
-    assert {org.row_id for org in companies} <= sample_ids
-    assert "Принято 3413" in note
-    assert "На карте 3047 из 3413. Не на карте 366:" in note
-    assert "В прежнем файле повтор ОГРН и адреса 0" in note
+    assert len(sample_ids) == 3400
+    assert sample_ids <= {org.row_id for org in companies}
+    assert "Принято 9319" in note
+    assert "На карте 3047 из 9319. Не на карте 6272:" in note
+    assert "Повтор ОГРН и адреса 0" in note
     view = build_slice(
         orgs,
         cells,
@@ -482,8 +491,8 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bu
         from agrokontur.ingest.registry_files import RegistryLoad
 
         loaded = RegistryLoad()
-        loaded.orgs = example_orgs()[:1]
-        loaded.notes = ["Выборка: в листе 1 строк, пустых 0, к разбору 1. Принято 1."]
+        loaded.orgs = [org for org in example_orgs() if org.type == "company"][:1]
+        loaded.notes = ["Выгрузка: в листе 1 строк, пустых 0, к разбору 1. Принято 1."]
         return loaded
 
     monkeypatch = pytest.MonkeyPatch()

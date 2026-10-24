@@ -35,6 +35,8 @@ def _in_territory(org: Org, selection: Selection) -> bool:
         return False
     if selection.subject_codes is not None and org.subject_code not in selection.subject_codes:
         return False
+    if selection.municipal_code and org.municipal_code != selection.municipal_code:
+        return False
     if selection.settlement_code or selection.settlement_name:
         if selection.settlement_code and org.settlement_code == selection.settlement_code:
             return True

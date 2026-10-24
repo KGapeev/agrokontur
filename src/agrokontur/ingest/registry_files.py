@@ -133,6 +133,9 @@ def load_registry(education: Path, companies: Path, book: Catalog) -> RegistryLo
     loaded.attrs.extend(bundle.attrs)
     loaded.notes.extend(bundle.notes)
     loaded.notes.extend(attach_contours(loaded.orgs, book))
+    from agrokontur.geo.municipal import assign_municipalities
+
+    assign_municipalities(loaded.orgs, book)
     return loaded
 
 

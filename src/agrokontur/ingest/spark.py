@@ -1,7 +1,7 @@
-"""Состав компаний — файл выборки. Прежний файл обогащает строки по ОГРН.
+"""Состав компаний — выгрузка СПАРК. Выборка только ставит метку «В выборке».
 
 Столбец «Руководство» в выборке пропускается и файл из-за него не отклоняется.
-Координаты и ИНН из выборки не выдумываются: у компании без пары их нет.
+Показатели и координаты берутся из выгрузки. Число из выборки в ячейку не пишется.
 """
 
 from __future__ import annotations
@@ -39,7 +39,11 @@ _BLOCK_RE = re.compile(r"руковод|директор|паспорт|(?<![а-
 
 
 class SampleMissing(RuntimeError):
-    """Файла выборки нет. Пустой состав компаний публиковать нельзя."""
+    """Оставлено для старых вызовов. Пустую выгрузку останавливает EmptyRegistry."""
+
+
+class EmptyRegistry(RuntimeError):
+    """Выгрузка не дала ни одной компании. Пустую версию публиковать нельзя."""
 
 
 @dataclass
@@ -194,73 +198,76 @@ def require_sample(companies: Path) -> Path:
 
 
 def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]]) -> CompanyBundle:
-    """Состав компаний — только выборка. Прежний файл обогащает ИНН, координаты и показатели по ОГРН."""
+    """Состав — принятые строки выгрузки. Выборка, если файл есть, только метит ОГРН."""
 
     frame = _read_primary(companies)
-    sample_path = require_sample(companies)
-    sample, dropped = _read_sample(sample_path)
+    sample_rows, sample_notes = _sample_rows(companies)
     bundle = CompanyBundle()
-    if dropped:
-        bundle.notes.append("Столбец «Руководство» в выборке не прочитан: фамилии в версию не входят.")
+    bundle.notes.extend(sample_notes)
     discovered: dict[str, IndicatorSpec] = {item.code: item for item in INDICATORS}
     unknown_notes: set[str] = set()
     used_ids: set[str] = set()
     values: dict[tuple[str, str, int], set[Decimal]] = {}
-    old_by_ogrn, old_duplicates = _old_by_ogrn(frame)
 
     from agrokontur.ingest.registry_files import _city
 
-    sheet_rows = len(sample)
+    sheet_rows = len(frame)
     empty = 0
     no_ogrn = 0
     bad_len = 0
     duplicate = 0
+    same_address = 0
+    inn_ogrn_dups = 0
     no_address = 0
     no_name = 0
-    seen_sample: set[str] = set()
-    seen_pair: set[tuple[str, str]] = set()
-    for index, row in sample.iterrows():
+    seen_ogrn: set[str] = set()
+    seen_address: set[tuple[str, str]] = set()
+    seen_inn_ogrn: set[tuple[str, str]] = set()
+    for index, row in frame.iterrows():
         name = _text(row.get("Наименование"))
         address = _text(row.get("Адрес (место нахождения)"))
         ogrn = identifier_digits(row.get("Регистрационный номер"))
-        if not name and not ogrn:
+        inn = _inn(row.get("Код налогоплательщика"))
+        if not name and not ogrn and not address:
             empty += 1
             continue
-        label = name or f"строка выборки {int(index) + 1}"
+        label = name or f"строка выгрузки {int(index) + 1}"
         if not ogrn:
             no_ogrn += 1
-            bundle.sample_skipped += 1
             bundle.notes.append(f"{label}: нет ОГРН, строка не вошла в реестр")
             continue
         if len(ogrn) not in _OGRN_LEN:
             bad_len += 1
-            bundle.sample_skipped += 1
             bundle.notes.append(f"{label}: ОГРН из {len(ogrn)} цифр не сопоставляется")
             continue
         # Строка без адреса не занимает ОГРН: следующая с тем же номером и адресом ещё может войти.
         if not address:
             no_address += 1
-            bundle.sample_skipped += 1
             bundle.notes.append(f"{label}: нет адреса, в версию не вошла")
             continue
         if not name:
             no_name += 1
-            bundle.sample_skipped += 1
             bundle.notes.append(f"{label}: нет наименования, в версию не вошла")
             continue
-        pair = (ogrn, fold(address))
-        if ogrn in seen_sample:
+        address_key = (ogrn, fold(address))
+        if ogrn in seen_ogrn:
             duplicate += 1
-            bundle.sample_skipped += 1
-            if pair in seen_pair:
+            if inn and (inn, ogrn) in seen_inn_ogrn:
+                inn_ogrn_dups += 1
+            if address_key in seen_address:
+                same_address += 1
                 bundle.notes.append(f"{label}: повтор ОГРН и адреса, учтён один раз")
+            elif inn and (inn, ogrn) in seen_inn_ogrn:
+                bundle.notes.append(f"{label}: повтор ИНН и ОГРН, учтён один раз")
             else:
-                bundle.notes.append(f"{label}: повтор ОГРН в выборке, учтён один раз")
+                bundle.notes.append(f"{label}: повтор ОГРН, учтён один раз")
             continue
-        seen_sample.add(ogrn)
-        seen_pair.add(pair)
-        old_rows = old_by_ogrn.get(ogrn, [])
+        seen_ogrn.add(ogrn)
+        seen_address.add(address_key)
+        if inn:
+            seen_inn_ogrn.add((inn, ogrn))
         row_id = _row_id(ogrn, used_ids)
+        sample_row = sample_rows.get(ogrn)
         org = Org(
             row_id=row_id,
             type="company",
@@ -269,52 +276,111 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
             address=address,
             status="no_building",
             ogrn=ogrn,
+            inn=inn,
+            phone=_text(row.get("Телефон")),
+            website=_text(row.get("Сайт в сети Интернет")),
             okved=_text(row.get("Вид деятельности/отрасль")),
             segment="не классифицировано",
-            in_sample=True,
+            accepted_without_inn=not inn,
+            in_sample=sample_row is not None,
         )
-        _place(org, None, book, aliases)
-        if old_rows:
-            _enrich(org, old_rows)
-            money_key = org.inn or row_id
-            for old in old_rows:
-                _take_numbers(old, money_key, org.name, bundle, discovered, unknown_notes, values, ogrn)
-                _take_capital(old, money_key, bundle, values, ogrn)
-            _compare_2025(label, ogrn, row, values, bundle.notes)
+        _place(org, row.get("Координаты"), book, aliases)
+        money_key = org.inn or row_id
+        _take_numbers(row, money_key, org.name, bundle, discovered, unknown_notes, values, ogrn)
+        _take_capital(row, money_key, bundle, values, ogrn)
+        if sample_row is not None:
+            _compare_2025(name, ogrn, sample_row, values, bundle.notes)
             bundle.sample_matched += 1
-            source = "выборка, показатели и координаты из прежнего файла"
+            source = "выгрузка СПАРК, компания есть в выборке"
         else:
-            org.accepted_without_inn = True
-            _take_numbers(row, row_id, name, bundle, discovered, unknown_notes, {}, ogrn)
-            _take_capital(row, row_id, bundle, {}, ogrn)
-            bundle.sample_only += 1
-            bundle.notes.append(
-                f"{name}: ОГРН {ogrn} нет в прежнем файле, взяты только показатели 2025 года, без ИНН и без координат"
-            )
-            source = "выборка 2025, пары в прежнем файле нет"
+            source = "выгрузка СПАРК"
         if not org.settlement:
             org.settlement = _city(org.address)
         bundle.orgs.append(org)
-        _attrs_from_row(bundle, org, row, source=source, skip_capital=bool(old_rows))
+        _attrs_from_row(bundle, org, row, source=source, skip_capital=True)
         _flag(bundle, org)
+    if not bundle.orgs:
+        message = (
+            "Выгрузка компаний не дала ни одной строки. "
+            "Версия без компаний не публикуется, текущая остаётся рабочей."
+        )
+        print(message, file=sys.stderr, flush=True)
+        raise EmptyRegistry(message)
     no_coords = sum(1 for org in bundle.orgs if org.lat is None or org.lon is None)
-    outside = len(set(old_by_ogrn) - seen_sample)
+    outside = sorted(set(sample_rows) - seen_ogrn)
+    bundle.sample_only = len(outside)
+    for ogrn in outside[:20]:
+        bundle.notes.append(f"ОГРН {ogrn} есть только в выборке, в реестр не вошёл")
+    if len(outside) > 20:
+        bundle.notes.append(f"В выборке вне выгрузки ещё {len(outside) - 20} ОГРН, в реестр не вошли.")
     considered = sheet_rows - empty
+    rejected = no_ogrn + bad_len + duplicate + no_address + no_name
     bundle.notes.insert(
         0,
         (
-            f"Выборка: в листе {sheet_rows} строк, пустых {empty}, к разбору {considered}. "
+            f"Выгрузка: в листе {sheet_rows} строк, пустых {empty}, к разбору {considered}. "
             f"Принято {len(bundle.orgs)}. "
-            f"Отброшено: нет ОГРН {no_ogrn}, ОГРН неверной длины {bad_len}, "
+            f"Отброшено {rejected}: нет ОГРН {no_ogrn}, ОГРН неверной длины {bad_len}, "
             f"повтор ОГРН {duplicate}, нет адреса {no_address}, нет наименования {no_name}. "
             f"Среди принятых без координат {no_coords}. "
-            f"Обогащены из прежнего файла {bundle.sample_matched}, только из выборки {bundle.sample_only}. "
-            f"В прежнем файле вне выборки {outside} компаний, в реестр не вошли. "
-            f"В прежнем файле повтор ОГРН и адреса {old_duplicates}, в обогащение не вошли."
+            f"Дубли ИНН-ОГРН {inn_ogrn_dups}. "
+            f"Повтор ОГРН и адреса {same_address}. "
+            f"В выборке помечено {bundle.sample_matched}, в выборке вне выгрузки {bundle.sample_only}."
         ),
     )
     bundle.metrics = _metric_defs(discovered, {cell.indicator for cell in bundle.cells})
     return bundle
+
+
+def _sample_rows(companies: Path) -> tuple[dict[str, pd.Series], list[str]]:
+    """Годные строки выборки по ОГРН. Нет файла — пустая метка, реестр из выгрузки всё равно собирается."""
+
+    path = sample_path_near(companies)
+    notes: list[str] = []
+    if path is None:
+        override = os.environ.get("AGRO_SAMPLE_FILE", "").strip()
+        if override:
+            notes.append(
+                f"AGRO_SAMPLE_FILE={override} не указывает на файл. "
+                "Метка «В выборке» не проставлена, состав берётся из выгрузки."
+            )
+        else:
+            notes.append("Файла выборки нет. Метка «В выборке» не проставлена, состав берётся из выгрузки.")
+        return {}, notes
+    frame, dropped = _read_sample(path)
+    if dropped:
+        notes.append("Столбец «Руководство» в выборке не прочитан: фамилии в версию не входят.")
+    found: dict[str, pd.Series] = {}
+    seen_address: set[tuple[str, str]] = set()
+    for index, row in frame.iterrows():
+        name = _text(row.get("Наименование"))
+        address = _text(row.get("Адрес (место нахождения)"))
+        ogrn = identifier_digits(row.get("Регистрационный номер"))
+        if not name and not ogrn:
+            continue
+        label = name or f"строка выборки {int(index) + 1}"
+        if not ogrn:
+            notes.append(f"{label}: нет ОГРН, строка не вошла в реестр")
+            continue
+        if len(ogrn) not in _OGRN_LEN:
+            notes.append(f"{label}: ОГРН из {len(ogrn)} цифр не сопоставляется")
+            continue
+        if not address:
+            notes.append(f"{label}: нет адреса, в версию не вошла")
+            continue
+        if not name:
+            notes.append(f"{label}: нет наименования, в версию не вошла")
+            continue
+        pair = (ogrn, fold(address))
+        if ogrn in found:
+            if pair in seen_address:
+                notes.append(f"{label}: повтор ОГРН и адреса, учтён один раз")
+            else:
+                notes.append(f"{label}: повтор ОГРН в выборке, учтён один раз")
+            continue
+        found[ogrn] = row
+        seen_address.add(pair)
+    return found, notes
 
 
 def _old_by_ogrn(frame: pd.DataFrame) -> tuple[dict[str, list[pd.Series]], int]:

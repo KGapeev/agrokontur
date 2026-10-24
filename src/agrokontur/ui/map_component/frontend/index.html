@@ -6,16 +6,18 @@
   <style>
     html, body { margin: 0; height: 100%; background: #F6F7F4; font-family: "Manrope", sans-serif; }
     #map { position: absolute; inset: 0; }
-    #basemap, #legend {
+    #basemap, #legend, #pop-legend {
       position: absolute; z-index: 2; color: #4D5759;
       border: 1px solid #E4E4E4; border-radius: 12px;
     }
     #basemap { top: 12px; left: 12px; display: none; font-weight: 700; background: #F6F7F4; border-color: #FCBC48; padding: 8px 12px; }
-    #legend {
+    #legend, #pop-legend {
       left: 16px; bottom: 28px; display: flex; gap: 12px; align-items: center;
       background: rgba(255, 255, 255, .92); padding: 10px 14px; font-size: 13px; font-weight: 500;
       box-shadow: 0 1px 2px rgba(77, 87, 89, .06), 0 4px 12px rgba(77, 87, 89, .06);
     }
+    #pop-legend { display: none; right: 16px; left: auto; bottom: 28px; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 220px; }
+    #pop-legend i { width: 14px; height: 14px; display: inline-block; margin-right: 6px; border: 1px solid #4D5759; vertical-align: -2px; }
     .swatch { width: 14px; height: 14px; border: 2px solid #4D5759; display: inline-block; margin-right: 4px; vertical-align: -2px; }
     .suz { background: #FCBC48; border-radius: 50%; }
     .vuz { background: #9CD83C; transform: rotate(45deg); width: 11px; height: 11px; }
@@ -27,6 +29,7 @@
 <body>
   <div id="map"></div>
   <div id="basemap">Подложка недоступна</div>
+  <div id="pop-legend"></div>
   <div id="legend">
     <span><i class="swatch suz"></i>СУЗ</span>
     <span><i class="swatch vuz"></i>вуз</span>
@@ -79,12 +82,29 @@
       const map = state.map;
       if (map.getSource("mask")) return;
       map.addSource("mask", { type: "geojson", data: empty });
+      map.addSource("areas", { type: "geojson", data: empty });
+      map.addSource("area-lines", { type: "geojson", data: empty });
       map.addSource("outline", { type: "geojson", data: empty });
       map.addLayer({
         id: "mask",
         type: "fill",
         source: "mask",
         paint: { "fill-color": "#F6F7F4", "fill-opacity": 0.92 }
+      });
+      map.addLayer({
+        id: "areas",
+        type: "fill",
+        source: "areas",
+        paint: {
+          "fill-color": ["coalesce", ["get", "fill"], "#E4E4E4"],
+          "fill-opacity": ["case", ["has", "fill"], 0.72, 0]
+        }
+      });
+      map.addLayer({
+        id: "area-lines",
+        type: "line",
+        source: "area-lines",
+        paint: { "line-color": "#4D5759", "line-width": 1.2 }
       });
       map.addLayer({
         id: "outline",
@@ -178,6 +198,29 @@
       }
     }
 
+    function paintPopulation(spec) {
+      const box = document.getElementById("pop-legend");
+      if (!box) return;
+      const rows = (spec && spec.population_legend) || [];
+      box.replaceChildren();
+      if (!rows.length) {
+        box.style.display = "none";
+        return;
+      }
+      box.style.display = "flex";
+      const title = document.createElement("div");
+      title.textContent = "Население, лог. шкала";
+      box.appendChild(title);
+      rows.forEach((row) => {
+        const line = document.createElement("div");
+        const swatch = document.createElement("i");
+        swatch.style.background = row.color || "#ffffff";
+        line.appendChild(swatch);
+        line.appendChild(document.createTextNode(row.label || ""));
+        box.appendChild(line);
+      });
+    }
+
     function apply(spec) {
       if (!state.map || !state.ready) return;
       ensureLayers();
@@ -187,8 +230,13 @@
       });
       const mask = state.map.getSource("mask");
       const outline = state.map.getSource("outline");
+      const areas = state.map.getSource("areas");
+      const areaLines = state.map.getSource("area-lines");
       if (mask) mask.setData(spec.mask || empty);
       if (outline) outline.setData(spec.outline || empty);
+      if (areas) areas.setData(spec.areas || empty);
+      if (areaLines) areaLines.setData(spec.area_lines || empty);
+      paintPopulation(spec);
       if (spec.fit_token !== state.fit) {
         state.fit = spec.fit_token;
         doFit(spec);

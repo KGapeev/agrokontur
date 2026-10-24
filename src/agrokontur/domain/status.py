@@ -45,7 +45,7 @@ def marker_label(org: Org) -> str:
 
 
 def company_map_gap(orgs: list[Org]) -> str:
-    """Сколько компаний выборки не на карте. Группы не пересекаются и в сумме дают остаток."""
+    """Сколько компаний реестра не на карте. Группы не пересекаются и в сумме дают остаток."""
 
     companies = [org for org in orgs if org.type == "company"]
     on_map = 0
