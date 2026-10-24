@@ -1,6 +1,6 @@
-"""Состав компаний — выгрузка СПАРК. Выборка только ставит метку «В выборке».
+"""Состав компаний — SQLite-выгрузка СПАРК. xlsx — запасной файл и сверка.
 
-Столбец «Руководство» в выборке пропускается и файл из-за него не отклоняется.
+Выборка только ставит метку «В выборке». Столбец «Руководство» пропускается.
 Показатели и координаты берутся из выгрузки. Число из выборки в ячейку не пишется.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sqlite3
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
@@ -307,6 +308,7 @@ def load_companies(companies: Path, book: Catalog, aliases: list[tuple[str, str]
         print(message, file=sys.stderr, flush=True)
         raise EmptyRegistry(message)
     no_coords = sum(1 for org in bundle.orgs if org.lat is None or org.lon is None)
+    _reconcile_xlsx(companies, bundle.orgs, bundle.notes)
     outside = sorted(set(sample_rows) - seen_ogrn)
     bundle.sample_only = len(outside)
     for ogrn in outside[:20]:
@@ -424,12 +426,59 @@ def _enrich(org: Org, rows: list[pd.Series]) -> None:
 
 
 def _read_primary(path: Path) -> pd.DataFrame:
-    frame = pd.read_excel(path, dtype=str)
+    if path.suffix.casefold() == ".sqlite":
+        frame = _read_sqlite(path)
+    else:
+        frame = pd.read_excel(path, dtype=str)
     frame.columns = [str(column).strip() for column in frame.columns]
     blocked = [name for name in frame.columns if blocked_column(name)]
     if blocked:
         raise ValueError("в файле компаний остался столбец с фамилией: " + ", ".join(blocked))
     return frame
+
+
+def _read_sqlite(path: Path) -> pd.DataFrame:
+    source = sqlite3.connect(path)
+    try:
+        tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "spark_kompanii_koordinaty" not in tables:
+            raise ValueError(f"в {path.name} нет таблицы spark_kompanii_koordinaty")
+        frame = pd.read_sql_query("SELECT * FROM spark_kompanii_koordinaty", source)
+    finally:
+        source.close()
+    return frame
+
+
+def _reconcile_xlsx(source: Path, orgs: list[Org], notes: list[str]) -> None:
+    """xlsx не подменяет sqlite. Сверка считает расхождения и больше ничего не пишет в реестр."""
+
+    if source.suffix.casefold() != ".sqlite":
+        return
+    from agrokontur.ingest.registry_files import xlsx_beside
+
+    path = xlsx_beside(source)
+    if path is None:
+        notes.append("Рядом нет xlsx для сверки. Состав и координаты взяты из sqlite.")
+        return
+    frame = pd.read_excel(path, dtype=str)
+    frame.columns = [str(column).strip() for column in frame.columns]
+    xlsx_ogrn: set[str] = set()
+    xlsx_coords = 0
+    for _index, row in frame.iterrows():
+        ogrn = ogrn_key(row.get("Регистрационный номер"))
+        if not ogrn:
+            continue
+        xlsx_ogrn.add(ogrn)
+        if parse_coordinate_pair(row.get("Координаты")) is not None:
+            xlsx_coords += 1
+    sqlite_ogrn = {org.ogrn for org in orgs if org.ogrn}
+    sqlite_coords = sum(1 for org in orgs if org.lat is not None and org.lon is not None)
+    notes.append(
+        "Сверка с xlsx: состав и координаты оставлены из sqlite. "
+        f"В sqlite компаний {len(sqlite_ogrn)}, с координатами {sqlite_coords}. "
+        f"В xlsx ОГРН {len(xlsx_ogrn)}, с координатами {xlsx_coords}. "
+        f"Только в sqlite {len(sqlite_ogrn - xlsx_ogrn)}, только в xlsx {len(xlsx_ogrn - sqlite_ogrn)}."
+    )
 
 
 def _read_sample(path: Path) -> tuple[pd.DataFrame, list[str]]:

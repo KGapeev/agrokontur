@@ -1,4 +1,6 @@
-"""Разовый импорт xlsx в SQLite. Экран этот модуль не вызывает.
+"""Разовый импорт выгрузки в SQLite. Экран этот модуль не вызывает.
+
+Источник компаний — sqlite в data/raw, если он есть, иначе xlsx.
 
     PYTHONPATH=src python -m agrokontur.ingest.import_registry
 """

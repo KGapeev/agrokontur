@@ -26,6 +26,7 @@ class Territory:
     subject_code: str
     district_code: str
     geom: BaseGeometry | None
+    region_file: str = ""
 
 
 @dataclass
@@ -214,6 +215,7 @@ def _load_municipalities() -> list[Territory]:
                 subject_code=str(row.subject_code or ""),
                 district_code=str(row.district_code or ""),
                 geom=_optional_geom(row.geometry),
+                region_file=str(getattr(row, "region_file", "") or ""),
             )
         )
     items.sort(key=lambda item: item.name)

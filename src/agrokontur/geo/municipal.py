@@ -13,25 +13,44 @@ from agrokontur.domain.textnorm import fold
 from agrokontur.geo.contours import Catalog, Territory, for_display
 from agrokontur.geo.population_scale import POPULATION_SCALE, PopulationScale, ScaleStop
 
-_NAME_TOKENS = (
+_NAME_PHRASES = (
+    "городское муниципальное образование",
     "муниципальное образование город",
     "городской округ",
     "муниципальный округ",
     "муниципальный район",
     "муниципальное образование",
     "город",
+    "рабочий",
     "зато",
     "район",
     "округ",
+    "рп",
 )
-_REGION_TOKENS = (
+_REGION_PHRASES = (
+    "город федерального значения",
+    "включая автономные округа",
     "автономный округ",
     "автономная область",
     "республика",
     "область",
     "край",
+    "кузбасс",
     "город",
 )
+_REGION_ALIASES = {
+    "чувашская": "чувашия",
+    "г москва": "москва",
+    "г санкт петербург": "санкт петербург",
+    "г севастополь": "севастополь",
+}
+# Лишний токен меняет место: Усть-Абаканский — не Абакан.
+# Короткий префикс, который меняет другое место: Усть-Абакан, Верхний Тагил.
+# «красно» сюда не входит: иначе «Краснокаменск» не склеивается со своим районом.
+_EXTRA_EXACT = {"усть", "верхний", "нижний", "малый", "большой", "новый", "старый"}
+_EXTRA_PREFIX = ("усть", "верхне", "нижне", "ново", "старо", "северо", "южно", "западно", "восточно")
+_ANCHOR = ("нижн", "верхн", "велик", "вышн")
+_INFLECTION = {"", "а", "я", "о", "е", "и", "ы", "у", "ь", "й", "ка", "ки", "ок", "ин", "ов", "ск", "ий", "ия"}
 
 
 def map_areas(
@@ -52,16 +71,23 @@ def map_areas(
         if shown is None or shown.is_empty:
             continue
         geometry = mapping(shown.simplify(0.01, preserve_topology=True))
-        props = {"code": area.code, "name": area.name}
+        props = {"code": area.code, "name": area.name, "mo_kind": place_kind(area.name)}
         lines.append({"type": "Feature", "properties": props, "geometry": geometry})
         if not enabled:
             continue
-        paint = population_paint(matched.get(area.code), positives, scale)
+        value = matched.get(area.code)
+        paint = population_paint(value, positives, scale)
         fill_props = dict(props)
-        if paint is not None:
+        if paint is not None and value is not None:
             fill_props["fill"] = paint.color
             fill_props["fill_opacity"] = paint.opacity
-            fill_props["population"] = matched.get(area.code)
+            fill_props["population"] = value
+            fill_props["residents"] = value
+            fill_props["residents_year"] = 2024
+        else:
+            # Нет сведения — штриховка. Ноль остаётся цветом нижнего класса, не штриховкой.
+            fill_props["hatch"] = 1
+            fill_props["residents"] = None
         fills.append({"type": "Feature", "properties": fill_props, "geometry": geometry})
     empty = {"type": "FeatureCollection", "features": []}
     legend = population_legend(positives, scale) if enabled else []
@@ -96,57 +122,193 @@ def assign_municipalities(orgs: list[Org], book: Catalog) -> None:
 
 
 def name_key(value: object) -> str:
-    text = fold(value)
-    for token in _NAME_TOKENS:
-        text = text.replace(token, " ")
+    text = _strip_words(fold(value), _NAME_PHRASES)
     text = re.sub(r"[^a-zа-я0-9]+", " ", text)
-    return " ".join(text.split())
+    return " ".join(token for token in text.split() if token != "г")
 
 
 def region_key(value: object) -> str:
-    text = fold(value).split(",")[0]
-    for token in _REGION_TOKENS:
-        text = text.replace(token, " ")
+    text = _strip_words(fold(value).split(",")[0], _REGION_PHRASES)
     text = re.sub(r"[^a-zа-я0-9()]+", " ", text)
-    return " ".join(text.split())
+    key = " ".join(text.split())
+    return _REGION_ALIASES.get(key, key)
+
+
+def place_kind(value: object) -> str:
+    """Городской округ и район не схлопываются в один ключ."""
+
+    text = fold(value)
+    if re.search(r"(?<![а-я])район(?![а-я])", text) or "муниципальный округ" in text:
+        return "district"
+    if "городской округ" in text or "городское муниципальное образование" in text or re.search(
+        r"(?<![а-я])город(?![а-я])", text
+    ):
+        return "city"
+    if re.search(r"(?<![а-я])зато(?![а-я])", text):
+        return "city"
+    return "plain"
 
 
 def match_population(areas: list[Territory], rows: list[tuple[str, str, str, int]], book: Catalog) -> dict[str, int]:
-    """Код МО → численность. Совпадение по региону и названию, без догадки при двух кандидатах."""
+    """Код МО → численность. Два одинаково подходящих кандидата не выбираются."""
 
     subject_by_key: dict[str, str] = {}
     for subject in book.subjects:
         subject_by_key.setdefault(region_key(subject.name), subject.code)
-    grouped: dict[str, list[tuple[str, int]]] = {}
+    grouped: dict[str, list[_Pop]] = {}
     for _oktmo, name, region, population in rows:
-        code = subject_by_key.get(region_key(region))
-        if not code:
+        if _aggregate_name(name):
             continue
-        grouped.setdefault(code, []).append((name_key(name), int(population)))
+        pop = _pop(name, int(population))
+        if not pop.key:
+            continue
+        code = subject_by_key.get(region_key(region))
+        if code:
+            grouped.setdefault(f"s:{code}", []).append(pop)
+        grouped.setdefault(f"f:{region_key(region)}", []).append(pop)
     matched: dict[str, int] = {}
     for area in areas:
-        candidates = grouped.get(area.subject_code, [])
-        key = name_key(area.name)
-        if not key or not candidates:
-            continue
-        exact = [pop for other, pop in candidates if other == key]
-        if len(exact) == 1:
-            matched[area.code] = exact[0]
-            continue
-        if exact:
-            continue
-        loose = [pop for other, pop in candidates if _loose(key, other)]
-        if len(loose) == 1:
-            matched[area.code] = loose[0]
+        group = f"s:{area.subject_code}" if area.subject_code else f"f:{region_key(area.region_file)}"
+        chosen = _pick(area.name, grouped.get(group, []))
+        if chosen is not None:
+            matched[area.code] = chosen
     return matched
 
 
-def _loose(left: str, right: str) -> bool:
-    if len(left) >= 5 and left in right:
+class _Pop:
+    __slots__ = ("key", "stems", "kind", "population")
+
+    def __init__(self, key: str, stems: frozenset[str], kind: str, population: int) -> None:
+        self.key = key
+        self.stems = stems
+        self.kind = kind
+        self.population = population
+
+
+def _pop(name: str, population: int) -> _Pop:
+    key = name_key(name)
+    stems = frozenset(_stem(token) for token in key.split() if token)
+    return _Pop(key, stems, place_kind(name), population)
+
+
+def _pick(area_name: str, candidates: list[_Pop]) -> int | None:
+    key = name_key(area_name)
+    if not key or not candidates:
+        return None
+    stems = frozenset(_stem(token) for token in key.split() if token)
+    pool = _narrow(place_kind(area_name), candidates)
+    chosen = _unique(pool, key, stems)
+    if chosen is not None:
+        return chosen
+    if pool is not candidates:
+        chosen = _unique(candidates, key, stems)
+        if chosen is not None:
+            return chosen
+        return _anchored(candidates, stems)
+    return _anchored(pool, stems)
+
+
+def _narrow(kind: str, candidates: list[_Pop]) -> list[_Pop]:
+    if kind == "district":
+        same = [item for item in candidates if item.kind == "district"]
+        return same or candidates
+    if kind in {"city", "plain"}:
+        cities = [item for item in candidates if item.kind == "city"]
+        return cities or candidates
+    return candidates
+
+
+def _unique(candidates: list[_Pop], key: str, stems: frozenset[str]) -> int | None:
+    exact = [item for item in candidates if item.key == key]
+    if len(exact) == 1:
+        return exact[0].population
+    if len(exact) > 1:
+        return None
+    stemmed = [item for item in candidates if item.stems == stems and stems]
+    if len(stemmed) == 1:
+        return stemmed[0].population
+    if len(stemmed) > 1:
+        return None
+    loose = [item for item in candidates if _stems_close(stems, item.stems)]
+    if len(loose) == 1:
+        return loose[0].population
+    return None
+
+
+def _stems_close(left: frozenset[str], right: frozenset[str], allow_anchor: bool = False) -> bool:
+    if not left or not right or left == right:
+        return False
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    if min(len(token) for token in short) < 4:
+        return False
+    used: set[str] = set()
+    for token in short:
+        found = next((other for other in long if other not in used and _close_token(token, other)), None)
+        if found is None:
+            return False
+        used.add(found)
+    extras = [token for token in long if token not in used]
+    if not extras:
         return True
-    if len(right) >= 5 and right in left:
+    if allow_anchor:
+        return all(_blocked_extra(token) and any(token.startswith(prefix) for prefix in _ANCHOR) for token in extras)
+    return all(not _blocked_extra(token) for token in extras)
+
+
+def _close_token(left: str, right: str) -> bool:
+    if left == right:
         return True
-    return False
+    length = min(len(left), len(right))
+    shared = 0
+    while shared < length and left[shared] == right[shared]:
+        shared += 1
+    if shared < 4:
+        return False
+    return left[shared:] in _INFLECTION and right[shared:] in _INFLECTION
+
+
+def _blocked_extra(token: str) -> bool:
+    if token in _EXTRA_EXACT:
+        return True
+    return any(token.startswith(prefix) for prefix in _EXTRA_PREFIX)
+
+
+def _anchored(candidates: list[_Pop], stems: frozenset[str]) -> int | None:
+    """«Новгород» внутри одного субъекта — это «Нижний Новгород», если второй такой нет."""
+
+    hits = [item for item in candidates if _stems_close(stems, item.stems, allow_anchor=True)]
+    if len(hits) == 1:
+        return hits[0].population
+    return None
+
+
+def _stem(token: str) -> str:
+    for suffix in ("ский", "ская", "ское", "цкой", "цкая", "цкое"):
+        if len(token) > len(suffix) + 3 and token.endswith(suffix):
+            return token[: -len(suffix)]
+    return token
+
+
+def _aggregate_name(value: object) -> bool:
+    text = fold(value)
+    return any(
+        phrase in text
+        for phrase in (
+            "область",
+            "край",
+            "республика",
+            "автономный округ",
+            "автономная область",
+            "федерального значения",
+            "российская федерация",
+        )
+    )
+
+
+def _strip_words(text: str, phrases: tuple[str, ...]) -> str:
+    for phrase in phrases:
+        text = re.sub(rf"(?<![0-9a-zа-я]){re.escape(phrase)}(?![0-9a-zа-я])", " ", text)
+    return text
 
 
 class PopulationPaint:
@@ -198,7 +360,7 @@ def population_legend(
         rows.extend(_log_legend(positives, scale))
     else:
         raise ValueError(f"POPULATION_SCALE.mode must be 'log' or 'thresholds', got {scale.mode!r}")
-    rows.append({"color": scale.unknown_swatch, "label": scale.unknown_label})
+    rows.append({"color": scale.unknown_swatch, "label": scale.unknown_label, "pattern": "hatch"})
     return rows
 
 

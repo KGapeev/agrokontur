@@ -18,6 +18,7 @@ from agrokontur.ingest.subjects import alias_index, resolve_subject
 
 EDUCATION_FILE = "agrarnye_vuzy_i_ssuzy.xlsx"
 COMPANY_FILE = "spark_kompanii_koordinaty.xlsx"
+COMPANY_SQLITE = "spark_kompanii_koordinaty.sqlite"
 YEARS = (2021, 2022, 2023, 2024, 2025)
 _CITY = re.compile(r"(?i)(?:^|,\s*)г\.\s+(?!о\.)([^,]{2,60})")
 _TYPE = {"вуз": "vuz", "ссуз": "suz", "суз": "suz"}
@@ -47,10 +48,32 @@ def raw_dir() -> Path:
     return APP_ROOT / "data" / "raw"
 
 
+def company_source() -> Path | None:
+    """SQLite-выгрузка — источник компаний. xlsx остаётся, если sqlite ещё нет."""
+
+    folder = raw_dir()
+    sqlite_path = folder / COMPANY_SQLITE
+    if sqlite_path.is_file():
+        return sqlite_path
+    xlsx_path = folder / COMPANY_FILE
+    if xlsx_path.is_file():
+        return xlsx_path
+    return None
+
+
+def xlsx_beside(source: Path) -> Path | None:
+    """Тот же каталог, xlsx для сверки. Сам источник сюда не попадает."""
+
+    candidate = source.with_name(COMPANY_FILE)
+    if candidate.is_file() and candidate.resolve() != source.resolve():
+        return candidate
+    return None
+
+
 def registry_paths() -> tuple[Path, Path] | None:
     education = raw_dir() / EDUCATION_FILE
-    company = raw_dir() / COMPANY_FILE
-    if education.is_file() and company.is_file():
+    company = company_source()
+    if education.is_file() and company is not None:
         return education, company
     return None
 

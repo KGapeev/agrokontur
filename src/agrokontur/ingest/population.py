@@ -30,7 +30,14 @@ def population_candidates() -> list[Path]:
             continue
         if any(token in name for token in ("naselen", "population", "bul_mo", "населен")):
             found.append(path)
-    return found
+
+    def rank(path: Path) -> tuple[int, str]:
+        # Бюллетень Росстата важнее заранее нарезанного csv.
+        if "bul_mo" in path.name.casefold() and path.suffix.casefold() in {".db", ".sqlite"}:
+            return (0, path.name)
+        return (1, path.name)
+
+    return sorted(found, key=rank)
 
 
 def sync_population(conn: sqlite3.Connection) -> int:
@@ -110,7 +117,7 @@ def _from_sqlite(path: Path) -> list[tuple[str, str, str, int]]:
     for row in source.execute(query):
         kind = (row["d_muni_type"] or "").strip().casefold()
         name = (row["name_clean"] or "").strip()
-        if not _keep_kind(kind, name):
+        if not _keep_kind(kind, name) or _aggregate_name(name):
             continue
         population = _int(row["pop_total"])
         if population is None or not name or not row["d_subject_name"]:
@@ -118,6 +125,22 @@ def _from_sqlite(path: Path) -> list[tuple[str, str, str, int]]:
         found.append(((row["code"] or "").replace(" ", ""), name, row["d_subject_name"], population))
     source.close()
     return found
+
+
+def _aggregate_name(name: str) -> bool:
+    folded = name.casefold().replace("ё", "е")
+    return any(
+        phrase in folded
+        for phrase in (
+            "область",
+            "край",
+            "республика",
+            "автономный округ",
+            "автономная область",
+            "федерального значения",
+            "российская федерация",
+        )
+    )
 
 
 def _keep_kind(kind: str, name: str) -> bool:
@@ -137,6 +160,8 @@ def _row(raw: dict) -> tuple[str, str, str, int] | None:
     population = _int(lowered.get("population") or lowered.get("pop_total") or lowered.get("численность"))
     kind = _text(lowered.get("muni_type") or lowered.get("type") or "")
     if kind and not _keep_kind(kind.casefold(), name):
+        return None
+    if _aggregate_name(name):
         return None
     if not name or not region or population is None:
         return None

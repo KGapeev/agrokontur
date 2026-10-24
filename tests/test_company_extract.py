@@ -14,9 +14,10 @@ from agrokontur.geo.contours import catalog
 from agrokontur.ingest.place import attach_contours
 from agrokontur.ingest.reader import LoadOptions, read_table
 from agrokontur.ingest.registry_files import (
-    COMPANY_FILE,
+    COMPANY_SQLITE,
     _companies,
     _rub_from_millions,
+    company_source,
     load_registry,
     parse_coordinate_pair,
     registry_paths,
@@ -31,7 +32,7 @@ from agrokontur.ingest.spark import (
     parse_number,
     sample_path_near,
 )
-from agrokontur.seed import _stamp, seed_real_registry
+from agrokontur.seed import _stamp, registry_stamp_paths, seed_real_registry
 from agrokontur.storage.db import apply_sample_flags, connect, init_db, load_company_attrs, load_orgs
 from agrokontur.ui.view import build_slice
 from tests.support_sheets import SAMPLE_FILE, load_pair, write_sheet
@@ -88,10 +89,18 @@ def test_millions_to_rubles():
     assert parse_number("1,5") == Decimal("1.5")
 
 
+def test_sqlite_export_is_preferred_over_xlsx(tmp_path, monkeypatch):
+    monkeypatch.setattr("agrokontur.ingest.registry_files.raw_dir", lambda: tmp_path)
+    (tmp_path / "spark_kompanii_koordinaty.xlsx").write_bytes(b"xlsx")
+    assert company_source().suffix == ".xlsx"
+    (tmp_path / "spark_kompanii_koordinaty.sqlite").write_bytes(b"sqlite")
+    assert company_source().name == "spark_kompanii_koordinaty.sqlite"
+
+
 def test_export_is_the_company_source_and_sample_is_a_mark(real_company_bundle):
     paths = registry_paths()
     assert paths is not None
-    assert paths[1].name == COMPANY_FILE
+    assert paths[1].name == COMPANY_SQLITE
     sample = sample_path_near(paths[1])
     assert sample is not None
     assert "выборк" in sample.name.casefold()
@@ -109,8 +118,11 @@ def test_export_is_the_company_source_and_sample_is_a_mark(real_company_bundle):
     assert "в листе 9321 строк, пустых 2, к разбору 9319" in protocol
     assert f"Принято {accepted}" in protocol
     assert accepted == 9319
-    assert without_coords == 5922
+    assert without_coords == 0
     assert f"Среди принятых без координат {without_coords}" in protocol
+    reconcile = next(note for note in real_company_bundle.notes if note.startswith("Сверка с xlsx:"))
+    assert "с координатами 9319" in reconcile
+    assert "В xlsx ОГРН 9319, с координатами 3397" in reconcile
     assert "Отброшено 0" in protocol
     assert "Дубли ИНН-ОГРН 0" in protocol
     assert "Повтор ОГРН и адреса 0" in protocol
@@ -419,19 +431,17 @@ def test_real_registry_thresholds_hold(real_company_bundle):
     assert counts["company"] >= 2500
     companies = [org for org in loaded.orgs if org.type == "company"]
     on_map = [org for org in companies if org.status == "on_map"]
-    assert len(on_map) == 3047
+    assert len(on_map) == 9244
     assert all(org.lat is not None for org in on_map)
     assert company_map_gap(loaded.orgs) == (
-        "На карте 3047 из 9319. Не на карте 6272: "
-        "нет номера дома 800 (с координатами 300, без координат 500), "
-        "субъект не сопоставлен 194 (с номером дома 190, без номера дома 4), "
-        "нет координат при известном субъекте и номере дома 5277, конфликт контура 1."
+        "На карте 9244 из 9319. Не на карте 75: "
+        "нет номера дома 0 (с координатами 0, без координат 0), "
+        "субъект не сопоставлен 0 (с номером дома 0, без номера дома 0), "
+        "нет координат при известном субъекте и номере дома 0, конфликт контура 75."
     )
     unmatched = [org for org in companies if org.lat is not None and not org.subject_code]
-    from agrokontur.domain.status import marker_label
-
-    assert unmatched
-    assert all(marker_label(org) == "Субъект не сопоставлен" for org in unmatched)
+    assert len(unmatched) == 194
+    assert all(org.status == "on_map" for org in unmatched)
 
 
 def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bundle):
@@ -444,7 +454,7 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bu
     first = seed_real_registry(conn)
     assert first is not None
     stored = conn.execute("SELECT value FROM setting WHERE key='real_registry'").fetchone()["value"]
-    assert stored == _stamp(tuple(paths) + (sample,))
+    assert stored == _stamp(registry_stamp_paths())
     assert seed_real_registry(conn) is None
     note = conn.execute("SELECT source_note FROM version WHERE is_current=1").fetchone()["source_note"]
     assert "точность «здание»" in note
@@ -461,7 +471,7 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bu
     assert len(sample_ids) == 3400
     assert sample_ids <= {org.row_id for org in companies}
     assert "Принято 9319" in note
-    assert "На карте 3047 из 9319. Не на карте 6272:" in note
+    assert "На карте 9244 из 9319. Не на карте 75:" in note
     assert "Повтор ОГРН и адреса 0" in note
     view = build_slice(
         orgs,

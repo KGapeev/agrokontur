@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from agrokontur.domain.fixture import SUBJECT, example_financials, example_orgs
 from agrokontur.geo.contours import catalog
@@ -60,7 +61,26 @@ def seed_fixture(conn: sqlite3.Connection) -> int | None:
 
 
 # Меняется вместе с правилом состава. Старый том с прежним штампом публикует новую версию.
-REGISTRY_LOGIC = "spark-export-is-composition-1"
+REGISTRY_LOGIC = "spark-sqlite-coordinates-1"
+
+
+def registry_stamp_paths() -> tuple[Path, ...] | None:
+    """Файлы, чьи байты входят в штамп. xlsx рядом с sqlite участвует как сверка."""
+
+    from agrokontur.ingest.registry_files import xlsx_beside
+    from agrokontur.ingest.spark import sample_path_near
+
+    paths = registry_paths()
+    if paths is None:
+        return None
+    items = list(paths)
+    sample = sample_path_near(paths[1])
+    if sample is not None:
+        items.append(sample)
+    extra = xlsx_beside(paths[1])
+    if extra is not None:
+        items.append(extra)
+    return tuple(items)
 
 
 def _stamp(paths: tuple) -> str:
@@ -87,7 +107,9 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     if paths is None:
         return None
     sample = sample_path_near(paths[1])
-    stamp_paths = tuple(paths) + ((sample,) if sample is not None else ())
+    stamp_paths = registry_stamp_paths()
+    if stamp_paths is None:
+        return None
     stamp = _stamp(stamp_paths)
     saved = conn.execute("SELECT value FROM setting WHERE key='real_registry'").fetchone()
     if saved is not None and saved["value"] == stamp:
@@ -111,7 +133,8 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     gap = company_map_gap(loaded.orgs)
     note = (
         "Реестр аграрных вузов, СУЗов и компаний АПК. "
-        "Состав компаний задаёт выгрузка spark_kompanii_koordinaty.xlsx. "
+        "Состав компаний задаёт spark_kompanii_koordinaty.sqlite. "
+        "xlsx — запасной источник, если sqlite нет, и сверка, если лежат оба файла. "
         f"Выборка {sample_name} только ставит метку «В выборке» и состав не ограничивает. "
         f"{protocol} "
         "Координаты из выгрузки: широта и долгота в одной ячейке, точность «здание». "

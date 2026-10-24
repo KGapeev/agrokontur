@@ -23,9 +23,9 @@ COPY src ./src
 # В образ он попадает сжатым и распаковывается уже внутри.
 RUN python -c "import gzip, pathlib; root=pathlib.Path('/app/src/agrokontur/ui/map_component/frontend'); blob=gzip.decompress((root/'maplibre-gl.js.gz').read_bytes()); target=root/'maplibre-gl.js'; target.write_bytes(blob); (root/'maplibre-gl.js.gz').unlink(); assert len(blob)>900_000, len(blob)"
 COPY data/contours/territories.gpkg data/contours/municipalities.gpkg data/contours/districts.csv data/contours/subject_district.csv data/contours/settlements.csv data/contours/
-# Все xlsx из data/raw. Имя файла выборки не зашито: его ищет код по слову «выборк» или по AGRO_SAMPLE_FILE.
-# csv — таблица населения, если она лежит рядом.
-COPY data/raw/*.xlsx data/raw/*.csv data/raw/
+# xlsx — образование, выборка и запасная выгрузка. sqlite — состав компаний.
+# db — бюллетень населения. csv остаётся запасным файлом численности.
+COPY data/raw/*.xlsx data/raw/*.csv data/raw/*.sqlite data/raw/*.db data/raw/
 COPY .streamlit ./.streamlit
 
 RUN useradd --uid 10001 --create-home --home-dir /home/app app \

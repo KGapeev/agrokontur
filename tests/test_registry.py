@@ -129,13 +129,26 @@ def test_amount_without_inn_is_summed_once_and_not_merged():
     assert "без ИНН 1" in result.caption
 
 
+def _source_columns(path: Path) -> set[str]:
+    if path.suffix.casefold() == ".sqlite":
+        import sqlite3
+
+        source = sqlite3.connect(path)
+        try:
+            rows = source.execute("PRAGMA table_info(spark_kompanii_koordinaty)").fetchall()
+        finally:
+            source.close()
+        return {row[1] for row in rows}
+    return set(pd.read_excel(path, nrows=0).columns)
+
+
 def test_real_files_put_buildings_on_the_map():
     paths = registry_paths()
     if paths is None:
         pytest.skip("файлы реестра не лежат в data/raw")
     education, companies = paths
     edu_columns = set(pd.read_excel(education, nrows=0).columns)
-    company_columns = set(pd.read_excel(companies, nrows=0).columns)
+    company_columns = _source_columns(companies)
     assert "Руководитель" not in edu_columns
     assert "Руководство" not in company_columns
     loaded = load_registry(education, companies, catalog())

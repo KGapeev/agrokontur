@@ -9,7 +9,7 @@ from agrokontur.geo.municipal import map_areas, population_color, population_leg
 from agrokontur.geo.population_scale import POPULATION_SCALE, PopulationScale, ScaleStop
 
 ROOT = Path(__file__).resolve().parents[1]
-SCALE_COLORS = ("#7DCEA0", "#1E8C3A", "#E10600")
+SCALE_END = "#B3012C"
 
 
 def _scale(**overrides) -> PopulationScale:
@@ -68,22 +68,25 @@ def test_log_stops_and_thresholds_come_from_the_scale_object():
     assert legend[0]["label"] == "ноль"
 
 
-def test_temporary_scale_is_gray_green_red_and_lives_in_one_file():
-    assert POPULATION_SCALE.mode == "log"
-    assert [stop.color for stop in POPULATION_SCALE.stops] == ["#7DCEA0", "#1E8C3A", "#E10600"]
-    assert POPULATION_SCALE.zero_color == "#E4E4E4"
+def test_approved_scale_is_nine_classes_and_lives_in_one_file():
+    assert POPULATION_SCALE.mode == "thresholds"
+    assert POPULATION_SCALE.zero_color == "#E6E7E8"
+    assert [stop.at for stop in POPULATION_SCALE.stops] == [1, 1000, 5000, 10_000, 25_000, 50_000, 100_000, 500_000]
+    assert POPULATION_SCALE.stops[-1].color == "#B3012C"
+    assert population_color(0, []) == "#E6E7E8"
+    assert population_color(999, [999]) == POPULATION_SCALE.stops[0].color
+    assert population_color(1000, [1000]) == POPULATION_SCALE.stops[1].color
+    assert population_color(500_000, [500_000]) == "#B3012C"
     text_by_path = {
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in (ROOT / "src").rglob("*")
         if path.suffix in {".py", ".html", ".css", ".toml"} and path.name != "population_scale.py"
     }
     for path, text in text_by_path.items():
-        for color in SCALE_COLORS:
-            assert color not in text, path
+        assert SCALE_END not in text, path
+        assert "#7DCEA0" not in text, path
     html = text_by_path["src/agrokontur/ui/map_component/frontend/index.html"]
     assert "population_style" in html
-    assert "fill_opacity" in html
-    assert POPULATION_SCALE.legend_title not in html
+    assert "pop-hatch" in html
     screen = text_by_path["src/agrokontur/ui/screen.py"]
     assert "POPULATION_SCALE.toggle_help" in screen
-    assert POPULATION_SCALE.legend_title not in screen

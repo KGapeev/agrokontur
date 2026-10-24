@@ -91,13 +91,27 @@
         source: "mask",
         paint: { "fill-color": "#F6F7F4", "fill-opacity": 0.92 }
       });
+      if (!map.hasImage("pop-hatch")) {
+        map.addImage("pop-hatch", hatchImage(), { pixelRatio: 2 });
+      }
       map.addLayer({
         id: "areas",
         type: "fill",
         source: "areas",
+        filter: ["has", "fill"],
         paint: {
-          "fill-color": ["coalesce", ["get", "fill"], "transparent"],
-          "fill-opacity": ["case", ["has", "fill"], ["coalesce", ["get", "fill_opacity"], 0], 0]
+          "fill-color": ["get", "fill"],
+          "fill-opacity": ["coalesce", ["get", "fill_opacity"], 0]
+        }
+      });
+      map.addLayer({
+        id: "areas-hatch",
+        type: "fill",
+        source: "areas",
+        filter: ["==", ["get", "hatch"], 1],
+        paint: {
+          "fill-pattern": "pop-hatch",
+          "fill-opacity": 0.9
         }
       });
       map.addLayer({
@@ -177,6 +191,25 @@
       });
     }
 
+    function hatchImage() {
+      const canvas = document.createElement("canvas");
+      canvas.width = 16;
+      canvas.height = 16;
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, 16, 16);
+      ctx.strokeStyle = "#4D5759";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 16);
+      ctx.lineTo(16, 0);
+      ctx.moveTo(-4, 4);
+      ctx.lineTo(4, -4);
+      ctx.moveTo(12, 20);
+      ctx.lineTo(20, 12);
+      ctx.stroke();
+      return ctx.getImageData(0, 0, 16, 16);
+    }
+
     function camera(spec) {
       if (spec.bounds && spec.bounds.length === 2) {
         const west = spec.bounds[0][0];
@@ -217,7 +250,11 @@
       rows.forEach((row) => {
         const line = document.createElement("div");
         const swatch = document.createElement("i");
-        swatch.style.background = row.color || "#ffffff";
+        if (row.pattern === "hatch") {
+          swatch.style.background = "repeating-linear-gradient(135deg, #4D5759 0 2px, #F6F7F4 2px 6px)";
+        } else {
+          swatch.style.background = row.color || "#ffffff";
+        }
         line.appendChild(swatch);
         line.appendChild(document.createTextNode(row.label || ""));
         box.appendChild(line);

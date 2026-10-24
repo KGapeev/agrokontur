@@ -119,27 +119,30 @@ def test_point_falls_into_the_municipal_polygon():
 
 
 def test_population_file_colors_the_scale_and_matches_polygons():
-    rows = read_population_file(Path("data/raw/naselenie_mo_2024.csv"))
-    assert len(rows) >= 2000
+    rows = read_population_file(Path("data/raw/BUL_MO_2024.db"))
+    assert len(rows) >= 2400
     book = catalog()
     matched = match_population(book.municipalities, rows, book)
-    assert len(matched) >= 1500
+    assert len(matched) == 2328
+    assert len(book.municipalities) - len(matched) == 13
     positives = [value for value in matched.values() if value > 0]
     assert population_color(0, positives) == POPULATION_SCALE.zero_color
-    low = population_color(min(positives), positives)
-    high = population_color(max(positives), positives)
-    assert low == POPULATION_SCALE.stops[0].color
-    assert high == POPULATION_SCALE.stops[-1].color
-    assert low != high
+    assert population_color(1, positives) == POPULATION_SCALE.stops[0].color
+    assert population_color(500_000, positives) == POPULATION_SCALE.stops[-1].color
+    assert population_color(None, positives) is None
     areas = book.municipalities_of(book.match_subject("Московская область").code)
     local = match_population(areas, rows, book)
     fills, lines, legend = map_areas(areas, local, True)
     assert lines["features"]
     assert any("fill" in feature["properties"] for feature in fills["features"])
     assert legend[0]["label"] == POPULATION_SCALE.zero_label
+    assert any(item.get("pattern") == "hatch" for item in legend)
     painted = next(feature for feature in fills["features"] if "fill" in feature["properties"])
     assert painted["properties"]["fill_opacity"] == POPULATION_SCALE.fill_opacity
-    assert any("нет сведений" in item["label"] for item in legend)
+    assert painted["properties"]["residents"] == painted["properties"]["population"]
+    missing = next(feature for feature in fills["features"] if feature["properties"].get("hatch") == 1)
+    assert missing["properties"]["residents"] is None
+    assert any(item["label"] == "нет данных" and item.get("pattern") == "hatch" for item in legend)
 
 
 def test_screen_reads_sqlite_not_the_company_workbook():
