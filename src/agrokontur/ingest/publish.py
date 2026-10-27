@@ -47,9 +47,11 @@ def classify(org: Org, subject_geom, settlement_geom) -> str:
     issues: list[str] = []
     if org.exclude_reason:
         issues.append("excluded")
-    if not has_house_number(org.address):
+    has_point = org.lat is not None and org.lon is not None and org.precision == "building"
+    # Номер дома нужен, когда точки ещё нет. Координата из файла уже ставит компанию на карту.
+    if not has_house_number(org.address) and not has_point:
         issues.append("no_house_number")
-    if org.lat is None or org.precision != "building":
+    if not has_point:
         issues.append("no_building")
     else:
         relation = point_in_row_contour(org.lat, org.lon, subject_geom, settlement_geom)

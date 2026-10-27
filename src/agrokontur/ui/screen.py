@@ -29,6 +29,9 @@ from agrokontur.domain.status import marker_label
 from agrokontur.domain.territory import coordinate_ok
 from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
 from agrokontur.geo.contours import UNAPPROVED, catalog
+from agrokontur.geo.municipal import map_areas, match_population
+from agrokontur.geo.population_scale import POPULATION_SCALE, population_style
+from agrokontur.ingest.population import load_population
 from agrokontur.ingest.place import attach_contours, refresh_status
 from agrokontur.ingest.publish import (
     PublishError,
@@ -443,15 +446,19 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     index = cached_attr_index(str(db_path()), int(meta["id"]), stamp)
     if any(org.subject_code == "example-krai" for org in orgs):
         st.caption("Учебный эталон: округ «Учебный округ», субъект «Примерский край».")
-    district_code, subject_code, settlement_code = _territory_widgets(book)
-    selection, geoms, fit_token, title, note = resolve_territory(book, district_code, subject_code, settlement_code)
+    district_code, subject_code, settlement_code, municipal_code = _territory_widgets(book)
+    selection, geoms, fit_token, title, note = resolve_territory(
+        book, district_code, subject_code, settlement_code, municipal_code
+    )
     st.markdown(f"**{html.escape(title)}**")
     st.markdown(f'<div class="ak-warn">{html.escape(UNAPPROVED)}</div>', unsafe_allow_html=True)
     if note:
         st.caption(note)
     base = populations(orgs, selection, financials=financials)
+    population_rows = load_population(conn)
     left, right = st.columns([1, 2.3], gap="medium")
     with left:
+        _population_toggle(bool(population_rows))
         with st.container(key="filters"):
             st.markdown("**Слои**")
             _checkbox("СУЗы", "type_suz", True)
@@ -474,6 +481,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
         show_profit=bool(meta["show_profit"]),
         show_headcount=bool(meta["show_headcount"]),
     )
+    _attach_areas(view, book, selection, population_rows)
     with right:
         _draw_map(view)
     _org_dialog_if_selected(view, orgs, financials, index)
@@ -499,16 +507,25 @@ def _territory_widgets(book):
     district_code = code_by_name.get(st.session_state.dist)
     subject_code = None
     settlement_code = None
+    municipal_code = None
     if not district_code:
-        return None, None, None
+        return None, None, None, None
     subjects = book.subjects_of(district_code)
     subject_names = ["весь округ"] + [item.name for item in subjects]
     if st.session_state.subject not in subject_names:
         st.session_state.subject = "весь округ"
     st.selectbox("Субъект", subject_names, key="subject")
     if st.session_state.subject == "весь округ":
-        return district_code, None, None
+        return district_code, None, None, None
     subject_code = next(item.code for item in subjects if item.name == st.session_state.subject)
+    municipalities = book.municipalities_of(subject_code)
+    municipal_names = ["весь субъект"] + [item.name for item in municipalities]
+    if st.session_state.municipal not in municipal_names:
+        st.session_state.municipal = "весь субъект"
+    if municipalities:
+        st.selectbox("Муниципальный округ", municipal_names, key="municipal")
+        if st.session_state.municipal != "весь субъект":
+            municipal_code = next(item.code for item in municipalities if item.name == st.session_state.municipal)
     settlements = book.settlements_of(subject_code)
     settlement_names = ["весь субъект"] + [item.name for item in settlements]
     if st.session_state.settlement not in settlement_names:
@@ -517,7 +534,50 @@ def _territory_widgets(book):
         st.selectbox("Населённый пункт", settlement_names, key="settlement")
         if st.session_state.settlement != "весь субъект":
             settlement_code = next(item.code for item in settlements if item.name == st.session_state.settlement)
-    return district_code, subject_code, settlement_code
+    return district_code, subject_code, settlement_code, municipal_code
+
+
+def _population_toggle(has_rows: bool) -> None:
+    if has_rows:
+        st.toggle("Население", key="population", help=POPULATION_SCALE.toggle_help)
+        return
+    st.session_state.population = False
+    st.toggle(
+        "Население",
+        key="population_off",
+        value=False,
+        disabled=True,
+        help="Нет данных о населении. Положите в data/raw таблицу с кодом ОКТМО или названием округа и регионом и запустите импорт.",
+    )
+
+
+def _attach_areas(view, book, selection, population_rows) -> None:
+    areas = _areas_for(book, selection)
+    enabled = bool(st.session_state.get("population")) and bool(population_rows) and bool(areas)
+    matched = match_population(areas, population_rows, book) if enabled else {}
+    fills, lines, legend = map_areas(areas, matched, enabled)
+    view.areas = fills
+    view.area_lines = lines
+    view.population_legend = legend
+    view.population_style = population_style() if legend else {}
+    if st.session_state.get("population") and not population_rows:
+        view.note = (view.note + " " if view.note else "") + "Нет данных о населении."
+    elif st.session_state.get("population") and population_rows and not areas:
+        view.note = (view.note + " " if view.note else "") + "Заливка появляется, когда выбран округ, регион или муниципальный округ."
+
+
+def _areas_for(book, selection):
+    if selection.municipal_code:
+        area = book.by_code(selection.municipal_code)
+        return [area] if area is not None and area.geom is not None else []
+    if selection.subject_codes is not None and len(selection.subject_codes) == 1:
+        return book.municipalities_of(next(iter(selection.subject_codes)))
+    if selection.subject_codes:
+        areas = []
+        for code in selection.subject_codes:
+            areas.extend(book.municipalities_of(code))
+        return areas
+    return []
 
 
 def _filter_widgets(base, financials, meta):
@@ -614,6 +674,10 @@ def _draw_map(view) -> None:
         "tile_url": f"http://127.0.0.1:{tile_port()}/russia.pmtiles" if mode == "pmtiles" else "",
         "mask": view.mask,
         "outline": view.outline,
+        "areas": view.areas,
+        "area_lines": view.area_lines,
+        "population_legend": view.population_legend,
+        "population_style": view.population_style,
         "points": view.points,
         "icons": _icons(),
         "selected": st.session_state.get("selected") or "",

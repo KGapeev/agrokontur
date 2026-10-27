@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from agrokontur.domain.fixture import SUBJECT, example_financials, example_orgs
 from agrokontur.geo.contours import catalog
@@ -59,7 +61,26 @@ def seed_fixture(conn: sqlite3.Connection) -> int | None:
 
 
 # Меняется вместе с правилом состава. Старый том с прежним штампом публикует новую версию.
-REGISTRY_LOGIC = "sample-is-composition-2"
+REGISTRY_LOGIC = "spark-sqlite-coordinates-1"
+
+
+def registry_stamp_paths() -> tuple[Path, ...] | None:
+    """Файлы, чьи байты входят в штамп. xlsx рядом с sqlite участвует как сверка."""
+
+    from agrokontur.ingest.registry_files import xlsx_beside
+    from agrokontur.ingest.spark import sample_path_near
+
+    paths = registry_paths()
+    if paths is None:
+        return None
+    items = list(paths)
+    sample = sample_path_near(paths[1])
+    if sample is not None:
+        items.append(sample)
+    extra = xlsx_beside(paths[1])
+    if extra is not None:
+        items.append(extra)
+    return tuple(items)
 
 
 def _stamp(paths: tuple) -> str:
@@ -78,28 +99,45 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     """Публикует вузы, СУЗы и компании, если файлы с координатами лежат в data/raw."""
 
     from agrokontur.domain.status import company_map_gap
-    from agrokontur.ingest.spark import require_sample
+    from agrokontur.ingest.population import sync_population
+    from agrokontur.ingest.spark import EmptyRegistry, sample_path_near
 
+    sync_population(conn)
     paths = registry_paths()
     if paths is None:
         return None
-    sample = require_sample(paths[1])
-    stamp = _stamp(tuple(paths) + (sample,))
+    sample = sample_path_near(paths[1])
+    stamp_paths = registry_stamp_paths()
+    if stamp_paths is None:
+        return None
+    stamp = _stamp(stamp_paths)
     saved = conn.execute("SELECT value FROM setting WHERE key='real_registry'").fetchone()
     if saved is not None and saved["value"] == stamp:
         return None
-    loaded = load_registry(paths[0], paths[1], catalog())
+    try:
+        loaded = load_registry(paths[0], paths[1], catalog())
+    except EmptyRegistry as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return None
+    companies = [org for org in loaded.orgs if org.type == "company"]
+    if not companies:
+        print(
+            "Выгрузка компаний не дала ни одной строки. Версия без компаний не публикуется, текущая остаётся рабочей.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
     counts = loaded.counts()
-    sample_name = sample.name
-    protocol = next((item for item in loaded.notes if item.startswith("Выборка:")), "")
+    sample_name = sample.name if sample is not None else "нет файла"
+    protocol = next((item for item in loaded.notes if item.startswith("Выгрузка:")), "")
     gap = company_map_gap(loaded.orgs)
     note = (
         "Реестр аграрных вузов, СУЗов и компаний АПК. "
-        f"Состав компаний задаёт только выборка {sample_name}. "
-        "Прежний файл spark_kompanii_koordinaty.xlsx обогащает ИНН, координаты и показатели 2021–2025 по ОГРН "
-        "и сам компании в реестр не добавляет. "
+        "Состав компаний задаёт spark_kompanii_koordinaty.sqlite. "
+        "xlsx — запасной источник, если sqlite нет, и сверка, если лежат оба файла. "
+        f"Выборка {sample_name} только ставит метку «В выборке» и состав не ограничивает. "
         f"{protocol} "
-        "Координаты из прежнего файла: широта и долгота в одной ячейке, точность «здание». "
+        "Координаты из выгрузки: широта и долгота в одной ячейке, точность «здание». "
         "Столбцы с фамилиями в версию не входили. "
         "Суммы СПАРК переведены из млн рублей в рубли. Уставный капитал уже был в рублях. "
         "ИНН из кода налогоплательщика склеивает площадки одной организации. "

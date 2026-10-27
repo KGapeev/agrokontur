@@ -22,6 +22,8 @@ def attach_contours(orgs: list[Org], book: Catalog) -> list[str]:
         if subject is None or subject.geom is None:
             org.subject_code = ""
             notes.append(f"{org.name}: субъект не найден в справочнике, в срез территории не входит")
+            if org.lat is not None and org.lon is not None and org.precision == "building":
+                org.status = "on_map"
             continue
         org.subject_code = subject.code
         org.subject_name = subject.name

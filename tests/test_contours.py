@@ -36,6 +36,39 @@ def test_multipolygon_part_and_kaliningrad_are_inside():
     assert Point(-9.7, 40.35).within(book.by_code("example-krai").geom)
 
 
+def test_every_federal_district_outlines_as_a_layer():
+    from agrokontur.domain.models import Filters
+    from agrokontur.ui.view import build_slice, resolve_territory
+
+    book = catalog()
+    codes = ["central", "northwest", "south", "north_caucasus", "volga", "ural", "siberia", "far_east"]
+    for code in codes:
+        _selection, geoms, token, title, note = resolve_territory(book, code, None, None)
+        outline, mask, bounds = outline_and_mask(geoms)
+        assert outline["features"], code
+        geom = shape(outline["features"][0]["geometry"])
+        assert geom.is_valid and not geom.is_empty, code
+        minx, _miny, maxx, _maxy = geom.bounds
+        assert 0 < maxx - minx < 120, (code, minx, maxx)
+        assert mask["features"], code
+        assert bounds
+        view = build_slice(
+            [],
+            [],
+            _selection,
+            Filters(),
+            geoms=geoms,
+            fit_token=token,
+            territory_name=title,
+            contour_note=note,
+            show_revenue=False,
+            show_profit=False,
+            show_headcount=False,
+        )
+        assert view.outline["features"], code
+        assert view.mask["features"], code
+
+
 def test_mask_covers_outside_and_leaves_the_subject_open():
     geom = catalog().by_code("example-krai").geom
     _outline, mask, bounds = outline_and_mask([geom])

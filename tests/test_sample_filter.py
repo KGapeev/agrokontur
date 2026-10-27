@@ -96,59 +96,32 @@ def test_sample_switch_is_gone():
     assert screen.index("Год показателя") < screen.index("Выручка от, млн руб.")
 
 
-def test_registry_is_the_sample_not_the_old_file(tmp_path):
+def test_registry_is_the_export_and_sample_is_a_mark(tmp_path):
     bundle = _pair(tmp_path)
-    shown = {org.ogrn for org in bundle.orgs}
-    assert shown == {MAIN, ONLY}
-    assert all(org.in_sample for org in bundle.orgs)
+    shown = {org.ogrn: org for org in bundle.orgs}
+    assert set(shown) == {MAIN, OTHER}
+    assert shown[MAIN].in_sample
+    assert not shown[OTHER].in_sample
+    assert ONLY not in shown
     view = _view(bundle)
     companies = {org.ogrn for org in view.pops.registry if org.type == "company"}
-    assert companies == {MAIN, ONLY}
-    assert "Только прежний" not in {org.name for org in view.pops.registry}
+    assert companies == {MAIN, OTHER}
+    assert any("есть только в выборке" in note and ONLY in note for note in bundle.notes)
 
 
-def test_exactly_13_sample_only_companies_have_no_marker(real_company_bundle):
-    import copy
-
-    from agrokontur.geo.contours import catalog
-    from agrokontur.ingest.place import attach_contours
-
-    orgs = copy.deepcopy(real_company_bundle.orgs)
-    attach_contours(orgs, catalog())
-    orphans = [
-        org
-        for org in orgs
-        if any(org.ogrn in note and "нет в прежнем файле" in note for note in real_company_bundle.notes)
-    ]
-    assert len(orphans) == 13
-    assert all(org.lat is None and org.inn is None and org.status != "on_map" for org in orphans)
-    view = build_slice(
-        orgs,
-        real_company_bundle.cells,
-        Selection(),
-        Filters(),
-        geoms=[],
-        fit_token="russia",
-        territory_name="Россия",
-        contour_note="",
-        show_revenue=True,
-        show_profit=True,
-        show_headcount=True,
-    )
-    marked = {feature["properties"]["row_id"] for feature in view.points["company"]["features"]}
-    assert not any(org.row_id in marked for org in orphans)
+def test_exactly_13_sample_only_companies_stay_out_of_the_registry(real_company_bundle):
+    shown = {org.ogrn for org in real_company_bundle.orgs}
+    outside = [note for note in real_company_bundle.notes if "есть только в выборке" in note]
+    assert len(outside) == 13
+    assert all(note.split()[1] not in shown for note in outside)
+    assert sum(1 for org in real_company_bundle.orgs if org.in_sample) == 3400
 
 
-def test_sample_only_companies_listed_without_inn_and_main_figures(tmp_path):
+def test_sample_only_company_is_not_added_from_the_sample(tmp_path):
     bundle = _pair(tmp_path)
-    orphan = next(org for org in bundle.orgs if org.ogrn == ONLY)
-    assert orphan.inn is None
-    assert orphan.accepted_without_inn
-    assert orphan.lat is None
-    assert orphan.in_sample
-    years = {cell.year for cell in bundle.cells if cell.inn == orphan.row_id}
-    assert years == {2025}
-    assert orphan in _view(bundle).pops.registry
+    assert all(org.ogrn != ONLY for org in bundle.orgs)
+    assert any(ONLY in note and "есть только в выборке" in note for note in bundle.notes)
+    assert not any(cell.amount == 7_000_000 for cell in bundle.cells)
 
 
 @pytest.mark.parametrize(
@@ -206,11 +179,17 @@ def test_ogrn_leading_zero_and_wrong_length_reported(tmp_path):
 def test_sample_duplicate_ogrn_counted_once(tmp_path):
     bundle = load_pair(
         tmp_path,
-        [_main("Прежняя", OTHER, "Москва, ул. Полевая, д. 2", **{"Код налогоплательщика": "7700000099"})],
         [
-            _sample("Первая", ONLY, **{"2025, Выручка, млн. RUB": "3"}),
-            _sample("Вторая", ONLY, **{"2025, Выручка, млн. RUB": "9"}),
+            _main("Первая", ONLY, "Москва, ул. Полевая, д. 4", **{
+                "Код налогоплательщика": "7700000099",
+                "2025, Выручка, млн. RUB": "3",
+            }),
+            _main("Вторая", ONLY, "Москва, ул. Полевая, д. 4", **{
+                "Код налогоплательщика": "7700000099",
+                "2025, Выручка, млн. RUB": "9",
+            }),
         ],
+        [_sample("Из выборки", ONLY)],
         sample_headers=("Руководство",),
     )
     found = [org for org in bundle.orgs if org.ogrn == ONLY]
@@ -223,17 +202,21 @@ def test_sample_duplicate_ogrn_counted_once(tmp_path):
 def test_addressless_ogrn_does_not_block_the_later_row(tmp_path):
     bundle = load_pair(
         tmp_path,
-        [_main("Прежняя", ONLY, "Москва, ул. Полевая, д. 2", **{"Код налогоплательщика": "7700000099"})],
         [
-            _sample("Без адреса", ONLY, **{"Адрес (место нахождения)": ""}),
-            _sample("С адресом", ONLY, **{"2025, Выручка, млн. RUB": "4"}),
+            _main("Без адреса", ONLY, "", **{"Код налогоплательщика": "7700000099"}),
+            _main("С адресом", ONLY, "Москва, ул. Полевая, д. 2", **{
+                "Код налогоплательщика": "7700000099",
+                "2025, Выручка, млн. RUB": "4",
+            }),
         ],
+        [_sample("Из выборки", ONLY)],
         sample_headers=("Руководство",),
     )
     found = [org for org in bundle.orgs if org.ogrn == ONLY]
     assert len(found) == 1
     assert found[0].name == "С адресом"
-    assert found[0].address == "Москва, ул. Полевая, д. 4"
+    assert found[0].address == "Москва, ул. Полевая, д. 2"
+    assert found[0].in_sample
     assert any("нет адреса" in note for note in bundle.notes)
     assert not any("повтор ОГРН" in note and "С адресом" in note for note in bundle.notes)
 
@@ -249,7 +232,7 @@ def test_old_file_duplicate_address_is_counted_once(tmp_path):
         sample_headers=("Руководство",),
     )
     assert len([org for org in bundle.orgs if org.ogrn == MAIN]) == 1
-    assert any("В прежнем файле повтор ОГРН и адреса 1" in note for note in bundle.notes)
+    assert any("Повтор ОГРН и адреса 1" in note for note in bundle.notes)
     result = aggregate(bundle.orgs, bundle.cells, "revenue", 2024)
     assert result.total == 2_000_000
 
@@ -262,7 +245,8 @@ def test_matched_capital_stays_with_old_file(tmp_path):
         sample_headers=("Руководство",),
     )
     org = next(item for item in bundle.orgs if item.ogrn == MAIN)
-    assert org.name == "Из выборки"
+    assert org.name == "Прежняя"
+    assert org.in_sample
     cells = [cell for cell in bundle.cells if cell.indicator == "capital"]
     assert [cell.amount for cell in cells] == [100.0]
     assert not any(attr.title.startswith("Уставный капитал") for attr in bundle.attrs if attr.row_id == org.row_id)
@@ -281,11 +265,9 @@ def test_sample_rows_without_ogrn_are_skipped_with_note(tmp_path):
 
 def test_sample_rows_not_in_main_file_handled(tmp_path):
     bundle = _pair(tmp_path)
-    orphan = next(org for org in bundle.orgs if org.ogrn == ONLY)
-    assert orphan.inn is None
-    assert orphan.lat is None
-    assert not any(cell.year != 2025 and cell.inn == orphan.row_id for cell in bundle.cells)
-    assert not any(cell.inn == INN and cell.year == 2025 and cell.amount == 7_000_000 for cell in bundle.cells)
+    assert all(org.ogrn != ONLY for org in bundle.orgs)
+    assert any(ONLY in note and "есть только в выборке" in note for note in bundle.notes)
+    assert not any(cell.amount == 7_000_000 for cell in bundle.cells)
 
 
 def test_sample_manager_values_nowhere(tmp_path):
