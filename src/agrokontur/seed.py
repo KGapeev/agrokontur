@@ -104,7 +104,10 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
     from agrokontur.ingest.spark import EmptyRegistry, sample_path_near
 
     sync_population(conn)
-    sync_schools(conn)
+    try:
+        sync_schools(conn)
+    except Exception as exc:
+        print(f"Импорт школ пропущен, реестр компаний не остановлен: {exc}", file=sys.stderr, flush=True)
     paths = registry_paths()
     if paths is None:
         return None

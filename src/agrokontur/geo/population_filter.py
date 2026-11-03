@@ -50,7 +50,10 @@ EDGE_VALUES: tuple[int | None, ...] = (0, 1_000, 5_000, 10_000, 25_000, 50_000, 
 
 
 def values_of(left: str, right: str) -> tuple[int, int | None]:
-    """Подписи ползунка → границы. Правая граница не включается, «и выше» открыта."""
+    """Подписи ползунка → границы. Правая граница не включается, «и выше» открыта.
+
+    Оба конца на «и выше» — это класс «от 500 тыс.», а не вся шкала.
+    """
 
     start = EDGE_LABELS.index(left)
     end = EDGE_LABELS.index(right)
@@ -58,7 +61,9 @@ def values_of(left: str, right: str) -> tuple[int, int | None]:
         start, end = end, start
     lo = EDGE_VALUES[start]
     hi = EDGE_VALUES[end]
-    return 0 if lo is None else lo, hi
+    if lo is None:
+        lo = 500_000
+    return lo, hi
 
 
 def edge_pair(lo: int, hi: int | None) -> tuple[str, str]:
@@ -81,11 +86,14 @@ def bands_covering(lo: int, hi: int | None) -> list[str]:
 
 
 def span_of(labels: list[str]) -> tuple[int, int | None]:
-    """Выбранные классы схлопываются в один непрерывный диапазон."""
+    """Выбранные классы схлопываются в один непрерывный диапазон.
+
+    Пустой выбор снимает фильтр: иначе карточки обнуляются без пояснения.
+    """
 
     chosen = [band for band in BANDS if band.label in set(labels)]
     if not chosen:
-        return 0, 0
+        return 0, None
     lo = min(band.lo for band in chosen)
     if any(band.hi is None for band in chosen):
         return lo, None
@@ -94,6 +102,18 @@ def span_of(labels: list[str]) -> tuple[int, int | None]:
 
 def filter_active(lo: int, hi: int | None) -> bool:
     return not (lo <= 0 and hi is None)
+
+
+# Единственный переключатель заливки при суженном фильтре.
+# Владелец оставил заливку МО на России и в ФО даже при выключенном «Население».
+# Спецификация дизайнера, где на этих уровнях заливка недоступна, этим решением изменена.
+FILL_WHEN_NARROWED = True
+
+
+def show_population_fill(toggle_on: bool, filter_narrowed: bool) -> bool:
+    if filter_narrowed and FILL_WHEN_NARROWED:
+        return True
+    return bool(toggle_on)
 
 
 @dataclass
@@ -107,6 +127,12 @@ class PopulationCut:
     orgs_seen: int
     orgs_in: int
     orgs_out: int
+    areas_out_of_range: int = 0
+    areas_no_data: int = 0
+    orgs_no_coordinates: int = 0
+    orgs_no_mo_polygons: int = 0
+    orgs_mo_no_data: int = 0
+    orgs_out_of_range: int = 0
 
     @property
     def caption(self) -> str:
@@ -114,8 +140,13 @@ class PopulationCut:
             return ""
         return (
             f"Фильтр населения: территорий {self.territories_in} из {self.territories_seen}, "
-            f"вне фильтра {self.territories_out}. "
-            f"Организаций {self.orgs_in} из {self.orgs_seen}, вне фильтра {self.orgs_out}."
+            f"вне фильтра {self.territories_out} "
+            f"(вне диапазона {self.areas_out_of_range}, без данных о населении {self.areas_no_data}). "
+            f"Организаций {self.orgs_in} из {self.orgs_seen}, вне фильтра {self.orgs_out} "
+            f"(без координат {self.orgs_no_coordinates}, "
+            f"субъект без полигонов МО {self.orgs_no_mo_polygons}, "
+            f"МО без данных о населении {self.orgs_mo_no_data}, "
+            f"вне диапазона {self.orgs_out_of_range})."
         )
 
 
@@ -167,12 +198,55 @@ def _orgs_inside(orgs: list[Org], areas: list[Territory]) -> list[Org]:
     return kept
 
 
+def subjects_without_mo(book, subject_codes: set[str] | None) -> set[str]:
+    if subject_codes is None:
+        codes = [item.code for item in book.subjects if item.code != "example-krai"]
+    else:
+        codes = subject_codes
+    return {code for code in codes if not book.municipalities_of(code)}
+
+
+def _dropped_buckets(
+    orgs: list[Org],
+    kept_ids: set[str],
+    areas: list[Territory],
+    matched: dict[str, int],
+    without_mo: set[str],
+) -> tuple[int, int, int, int]:
+    empty = [area.geom for area in areas if matched.get(area.code) is None and area.geom is not None and not area.geom.is_empty]
+    tree = STRtree(empty) if empty else None
+    no_coordinates = no_polygons = no_data = out_of_range = 0
+    for org in orgs:
+        if org.row_id in kept_ids:
+            continue
+        if org.lat is None or org.lon is None:
+            no_coordinates += 1
+            continue
+        if org.subject_code in without_mo:
+            no_polygons += 1
+            continue
+        point = Point(float(org.lon), float(org.lat))
+        bare = False
+        if tree is not None:
+            for index in tree.query(point):
+                geom = empty[int(index)]
+                if geom is not None and geom.covers(point):
+                    bare = True
+                    break
+        if bare:
+            no_data += 1
+        else:
+            out_of_range += 1
+    return no_coordinates, no_polygons, no_data, out_of_range
+
+
 def apply_population_filter(
     orgs: list[Org],
     areas: list[Territory],
     matched: dict[str, int],
     lo: int,
     hi: int | None,
+    subjects_without_polygons: set[str] | None = None,
 ) -> PopulationCut:
     """Активный фильтр оставляет территории диапазона и организации с точкой внутри них."""
 
@@ -182,6 +256,16 @@ def apply_population_filter(
         return PopulationCut(False, list(orgs), list(areas), seen_territories, seen_territories, 0, seen_orgs, seen_orgs, 0)
     kept_areas = _kept_areas(areas, matched, lo, hi)
     kept_orgs = _orgs_inside(orgs, kept_areas)
+    kept_ids = {org.row_id for org in kept_orgs}
+    no_data_areas = sum(1 for area in areas if matched.get(area.code) is None)
+    out_of_range_areas = sum(
+        1
+        for area in areas
+        if matched.get(area.code) is not None and area.code not in {item.code for item in kept_areas}
+    )
+    no_coordinates, no_polygons, mo_no_data, orgs_range = _dropped_buckets(
+        orgs, kept_ids, areas, matched, subjects_without_polygons or set()
+    )
     return PopulationCut(
         active=True,
         orgs=kept_orgs,
@@ -192,4 +276,10 @@ def apply_population_filter(
         orgs_seen=seen_orgs,
         orgs_in=len(kept_orgs),
         orgs_out=seen_orgs - len(kept_orgs),
+        areas_out_of_range=out_of_range_areas,
+        areas_no_data=no_data_areas,
+        orgs_no_coordinates=no_coordinates,
+        orgs_no_mo_polygons=no_polygons,
+        orgs_mo_no_data=mo_no_data,
+        orgs_out_of_range=orgs_range,
     )

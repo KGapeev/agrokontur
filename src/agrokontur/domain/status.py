@@ -39,6 +39,8 @@ def label(status: str) -> str:
 def marker_label(org: Org) -> str:
     """Компания с координатами, но без субъекта, не получает подпись про геокодер."""
 
+    if org.type == "school" and org.status == "no_building":
+        return "Нет координат"
     if org.status == "no_building" and org.lat is not None and org.lon is not None and not org.subject_code:
         return "Субъект не сопоставлен"
     return label(org.status)

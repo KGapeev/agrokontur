@@ -36,13 +36,14 @@ def _school_marker() -> None:
 
     image, draw = _base()
     draw.ellipse((1, 1, 62, 62), fill="#FFFFFF")
-    radius = 22
+    radius = 20
     points = []
     for step in range(6):
         angle = math.radians(-90 + step * 60)
         points.append((32 + radius * math.cos(angle), 32 + radius * math.sin(angle)))
-    draw.polygon(points, fill="#5FC9E5", outline=GRAPHITE)
-    _letter(draw, 64, "Ш", GRAPHITE, ImageFont.truetype(FONT, 22))
+    draw.polygon(points, fill="#237F99", outline=GRAPHITE)
+    draw.line(points + [points[0]], fill=GRAPHITE, width=4)
+    _letter(draw, 64, "Ш", "#FFFFFF", ImageFont.truetype(FONT, 20))
     image.save(MARKERS / "school.png")
 
 

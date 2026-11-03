@@ -90,7 +90,8 @@ def map_areas(
             fill_props["residents"] = None
         fills.append({"type": "Feature", "properties": fill_props, "geometry": geometry})
     empty = {"type": "FeatureCollection", "features": []}
-    legend = population_legend(positives, scale) if enabled else []
+    counts = _legend_counts(areas, matched, scale) if enabled else None
+    legend = population_legend(positives, scale, counts) if enabled else []
     return (
         {"type": "FeatureCollection", "features": fills} if fills else empty,
         {"type": "FeatureCollection", "features": lines} if lines else empty,
@@ -351,17 +352,42 @@ def population_paint(
 def population_legend(
     positives: list[int],
     scale: PopulationScale = POPULATION_SCALE,
+    counts: dict | None = None,
 ) -> list[dict[str, str]]:
-    rows = [{"color": scale.zero_color, "label": scale.zero_label}]
+    def counted(label: str, key) -> str:
+        if not counts or key not in counts:
+            return label
+        return f"{label} · {counts[key]} МО"
+
     if scale.mode == "thresholds":
-        for stop in sorted(scale.stops, key=lambda item: item.at):
-            rows.append({"color": stop.color, "label": _label(stop.label, stop.at)})
+        rows = []
+        for stop in sorted(scale.stops, key=lambda item: item.at, reverse=True):
+            rows.append({"color": stop.color, "label": counted(_label(stop.label, stop.at), stop.at)})
+        rows.append({"color": scale.zero_color, "label": counted(scale.zero_label, 0)})
     elif scale.mode == "log":
+        rows = [{"color": scale.zero_color, "label": scale.zero_label}]
         rows.extend(_log_legend(positives, scale))
     else:
         raise ValueError(f"POPULATION_SCALE.mode must be 'log' or 'thresholds', got {scale.mode!r}")
-    rows.append({"color": scale.unknown_swatch, "label": scale.unknown_label, "pattern": "hatch"})
+    rows.append({"color": scale.unknown_swatch, "label": counted(scale.unknown_label, None), "pattern": "hatch"})
     return rows
+
+
+def _legend_counts(areas: list[Territory], matched: dict[str, int], scale: PopulationScale) -> dict:
+    counts: dict = {}
+    for area in areas:
+        value = matched.get(area.code)
+        if value is None:
+            key = None
+        elif value <= 0:
+            key = 0
+        else:
+            key = scale.stops[0].at
+            for stop in scale.stops:
+                if value >= stop.at:
+                    key = stop.at
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def _log_paint(value: int, positives: list[int], scale: PopulationScale) -> PopulationPaint:

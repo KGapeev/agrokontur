@@ -45,6 +45,7 @@ class Slice:
     area_lines: dict = field(default_factory=lambda: {"type": "FeatureCollection", "features": []})
     population_legend: list = field(default_factory=list)
     population_style: dict = field(default_factory=dict)
+    registry_total: list = field(default_factory=list)
 
 
 def _moscow(iso: str | None) -> datetime | None:
@@ -940,3 +941,27 @@ def build_slice(
         mask=mask,
         points=_points(pops.on_map),
     )
+
+
+def focus_population(view: Slice, inside_ids: set[str], financials: list) -> None:
+    """Карта и таблицы — только точки внутри фильтра. «В реестре», качество и доля считаются по всему срезу."""
+
+    full_registry = list(view.pops.registry)
+    focused_on_map = [org for org in view.pops.on_map if org.row_id in inside_ids]
+    view.registry_total = full_registry
+    view.header = build_header(
+        full_registry,
+        focused_on_map,
+        view.pops.signal_rows,
+        financials,
+        view.filters.year,
+        show_revenue=view.header.show_revenue,
+        show_profit=view.header.show_profit,
+        show_headcount=view.header.show_headcount,
+        attribute_filters_on=bool(view.header.signal_note),
+    )
+    view.pops.registry = [org for org in full_registry if org.row_id in inside_ids]
+    view.pops.on_map = focused_on_map
+    view.pops.territorial = [org for org in view.pops.territorial if org.row_id in inside_ids]
+    view.points = _points(focused_on_map)
+    view.data_token = _digest(focused_on_map)

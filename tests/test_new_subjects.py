@@ -62,10 +62,15 @@ def test_addresses_of_the_new_subjects_do_not_steal_neighbours():
         "Херсонская обл., м.о. Каховский, ул. Полевая, д. 1": "Херсонская область",
         "Луганская Народная респ., г. Луганск, ул. Ленина, д. 1": "Луганская Народная Республика",
         "ЛНР, г. Луганск, ул. Ленина, д. 1": "Луганская Народная Республика",
+        "Донецкая обл., г. Макеевка, ул. Ленина, д. 1": "Донецкая Народная Республика",
+        "Луганская обл., г. Алчевск, ул. Ленина, д. 1": "Луганская Народная Республика",
+        "Республика Крым, г. Севастополь, ул. Ленина, д. 1": "Севастополь",
     }
     for address, name in cases.items():
         found = resolve_subject(address, book)
         assert found is not None and found.name == name, address
+    street = resolve_subject("г. Краснодар, ул. Крым, д. 3", book)
+    assert street is None or street.name == "Краснодарский край"
 
 
 def test_crimea_municipalities_are_linked_and_take_population():

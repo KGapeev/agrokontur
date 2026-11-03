@@ -45,7 +45,6 @@ def card_lines(school: School) -> list[tuple[str, str]]:
         ("Адрес без индекса", school.address_plain),
         ("Регион", school.region),
         ("Субъект", subject),
-        ("Руководство", school.leadership),
         ("Сайт", school.website),
         ("Дата регистрации", school.registered_on),
         ("Вид деятельности", school.activity),

@@ -47,13 +47,14 @@ def test_fixture_import_accepts_dedupes_and_counts(tmp_path):
     orgs, cards = load_school_bundle(conn)
     assert len(orgs) == 5
     assert {org.type for org in orgs} == {"school"}
-    by_reg = {org.ogrn: org for org in orgs}
+    by_reg = {cards[org.row_id].reg_number: org for org in orgs}
     assert "ВЫМ-001" in by_reg and by_reg["ВЫМ-001"].status == "on_map"
     assert by_reg["ВЫМ-003"].lat is not None and by_reg["ВЫМ-003"].lat > 50
     assert by_reg["ВЫМ-004"].lat is None and by_reg["ВЫМ-004"].status != "on_map"
     lines = dict(card_lines(cards[by_reg["ВЫМ-001"].row_id]))
     assert lines["Регистрационный номер"] == "ВЫМ-001"
-    assert lines["Руководство"] == "И. И. Вымышленный"
+    assert "Руководство" not in lines
+    assert cards[by_reg["ВЫМ-001"].row_id].leadership == ""
     assert "Полевая" in lines["Краткое наименование"]
     stored = conn.execute("SELECT accepted, rejected, without_coordinates FROM school_import").fetchone()
     assert tuple(stored) == (5, 2, 2)
@@ -73,6 +74,88 @@ def test_xlsx_and_sqlite_use_the_same_headers(tmp_path):
     assert from_xlsx.accepted == 5 and from_xlsx.rejected == 2
     from_db = import_schools(conn, db)
     assert (from_db.accepted, from_db.rejected, from_db.without_coordinates) == (5, 2, 2)
+
+
+def test_bad_file_does_not_wipe_schools_and_cp1251_is_read(tmp_path):
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    import_schools(conn, FIXTURE)
+    assert len(load_school_bundle(conn)[0]) == 5
+    empty = tmp_path / "schools_empty.csv"
+    empty.write_bytes(b"")
+    refused = import_schools(conn, empty)
+    assert "файл пустой" in refused.text or "прежний реестр" in refused.text
+    assert len(load_school_bundle(conn)[0]) == 5
+    header_only = tmp_path / "schools_header.csv"
+    header_only.write_text("Наименование;Регион\n", encoding="utf-8")
+    refused = import_schools(conn, header_only)
+    assert len(load_school_bundle(conn)[0]) == 5
+    coded = tmp_path / "schools_cp1251.csv"
+    coded.write_bytes("Наименование;Координаты;Регион\nВымышленная школа «Ять»;55.75 37.61;Москва\n".encode("cp1251"))
+    report = import_schools(conn, coded)
+    assert report.accepted == 1
+    quoted = tmp_path / "schools_comma.csv"
+    quoted.write_text(
+        'Наименование,Координаты,Регион\n"Вымышленная, школа","55.75, 37.61",Москва\n',
+        encoding="utf-8",
+    )
+    report = import_schools(conn, quoted)
+    assert report.accepted == 1 and report.rejected == 0
+    broken = tmp_path / "schools_broken.xlsx"
+    broken.write_bytes(b"this is not a workbook")
+    from agrokontur.ingest.schools import sync_schools
+
+    safe = sync_schools(conn, tmp_path)
+    assert safe is not None
+    assert "не прочитан" in safe.text or safe.accepted == 0
+
+
+def test_swapped_kazan_and_missing_region_are_recorded(tmp_path):
+    parsed = parse_school_coordinate("49.12, 55.79")
+    assert parsed.note == "swapped"
+    assert parsed.lat is not None and parsed.lat > 54
+    assert parsed.lon is not None and parsed.lon < 51
+    path = tmp_path / "schools.csv"
+    path.write_text(
+        "Наименование;Координаты;Регион\nВымышленная школа без региона;55.75 37.62;\n",
+        encoding="utf-8",
+    )
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    report = import_schools(conn, path)
+    assert report.accepted == 1
+    assert any("регион пуст" in note for note in report.notes)
+    orgs, _cards = load_school_bundle(conn)
+    assert orgs[0].subject_name == "Москва"
+
+
+def test_duplicate_without_registration_number_is_one_row(tmp_path):
+    path = tmp_path / "schools.csv"
+    path.write_text(
+        "Наименование;Адрес (место нахождения);Регион\n"
+        "Вымышленная школа А;г. Нигде, ул. Полевая, д. 1;Москва\n"
+        "Вымышленная школа А;г. Нигде, ул. Полевая, д. 1;Москва\n",
+        encoding="utf-8",
+    )
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    report = import_schools(conn, path)
+    assert report.accepted == 1
+    assert report.rejected == 1
+
+
+def test_removed_source_file_hides_the_layer(tmp_path):
+    path = tmp_path / "schools.csv"
+    path.write_text(
+        "Наименование;Координаты;Регион\nВымышленная школа А;55.75 37.62;Москва\n",
+        encoding="utf-8",
+    )
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    import_schools(conn, path)
+    assert load_school_bundle(conn)[0]
+    path.unlink()
+    assert load_school_bundle(conn) == ([], {})
 
 
 def test_header_spaces_and_case_still_map(tmp_path):

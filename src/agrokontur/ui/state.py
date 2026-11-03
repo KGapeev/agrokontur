@@ -8,8 +8,6 @@ DEFAULTS = {
     "municipal": "",
     "settlement": "",
     "population": False,
-    "pop_range": ("0", "и выше"),
-    "pop_bands": ["до 1 тыс.", "1–5", "5–10", "10–25", "25–50", "50–100", "100–500", "от 500 тыс."],
     "search": "",
     "year_choice": "последний год",
     "rev_min": "",

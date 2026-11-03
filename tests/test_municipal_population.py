@@ -135,14 +135,15 @@ def test_population_file_colors_the_scale_and_matches_polygons():
     fills, lines, legend = map_areas(areas, local, True)
     assert lines["features"]
     assert any("fill" in feature["properties"] for feature in fills["features"])
-    assert legend[0]["label"] == POPULATION_SCALE.zero_label
-    assert any(item.get("pattern") == "hatch" for item in legend)
+    assert legend[0]["label"].startswith(POPULATION_SCALE.stops[-1].label)
+    assert any(item["label"].startswith(POPULATION_SCALE.zero_label) for item in legend)
+    assert legend[-1].get("pattern") == "hatch"
     painted = next(feature for feature in fills["features"] if "fill" in feature["properties"])
     assert painted["properties"]["fill_opacity"] == POPULATION_SCALE.fill_opacity
     assert painted["properties"]["residents"] == painted["properties"]["population"]
     missing = next(feature for feature in fills["features"] if feature["properties"].get("hatch") == 1)
     assert missing["properties"]["residents"] is None
-    assert any(item["label"] == "нет данных" and item.get("pattern") == "hatch" for item in legend)
+    assert any(item["label"].startswith("нет данных") and item.get("pattern") == "hatch" for item in legend)
 
 
 def test_screen_reads_sqlite_not_the_company_workbook():

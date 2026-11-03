@@ -49,13 +49,24 @@ def _extra_records(taken: set[str]) -> list[dict]:
         if code in taken:
             raise SystemExit(f"код субъекта уже занят: {code}")
         taken.add(code)
+        # Округ в subject_district.csv главнее поля в geojson, если имя там есть.
+        district = row.district_code
+        csv_path = CONTOURS / "subject_district.csv"
+        if csv_path.is_file():
+            import csv as _csv
+
+            with csv_path.open(encoding="utf-8") as handle:
+                for raw in _csv.DictReader(handle):
+                    if raw["name"] == row.name and raw.get("district_code"):
+                        district = raw["district_code"]
+                        break
         records.append(
             {
                 "kind": "subject",
                 "code": code,
                 "name": row.name,
                 "subject_code": "",
-                "district_code": row.district_code,
+                "district_code": district,
                 "geometry": row.geometry,
             }
         )

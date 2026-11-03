@@ -7,11 +7,15 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import re
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -22,11 +26,8 @@ from agrokontur.domain.territory import coordinate_ok
 from agrokontur.domain.textnorm import fold
 from agrokontur.ingest.registry_files import raw_dir
 
-# Широта Крыма ~44, Калининград ~19° в.д., северные острова ~82, Чукотка бывает западнее 180.
-_LAT = (41.0, 82.2)
-_LON_EAST = (19.0, 180.0)
-_LON_WEST = (-180.0, -168.0)
 _NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
+_FIXTURE_MARK = "tests/fixtures"
 
 _COLUMNS = {
     "row_no": ("№", "n", "номер", "no"),
@@ -38,7 +39,7 @@ _COLUMNS = {
     "coordinates": ("координаты",),
     "address_plain": ("адрес, без индекса", "адрес без индекса"),
     "region": ("регион",),
-    "leadership": ("руководство",),
+    # «Руководство» — ФИО. Как у компаний: столбец не читается и не хранится.
     "website": ("сайт в сети интернет", "сайт"),
     "registered_on": ("дата регистрации",),
     "activity": ("вид деятельности/отрасль", "вид деятельности", "отрасль"),
@@ -64,7 +65,7 @@ class SchoolReport:
 
     @property
     def text(self) -> str:
-        tail = " ".join(self.notes[:12])
+        tail = "; ".join(self.notes[:12])
         return (
             f"Школы: принято {self.accepted}, отброшено {self.rejected}, "
             f"без координат {self.without_coordinates}, широта и долгота переставлены {self.swapped}. {tail}"
@@ -79,12 +80,41 @@ def norm_header(value: object) -> str:
     return text
 
 
-def _in_russia(lat: float, lon: float) -> bool:
-    if not (_LAT[0] <= lat <= _LAT[1]) or not coordinate_ok(lat, lon):
+@lru_cache(maxsize=4)
+def _russia_index(stamp: float):
+    """Дерево полигонов субъектов. Прямоугольник РФ слишком широк: в него входят Астана и Варшава."""
+
+    del stamp
+    from shapely.strtree import STRtree
+
+    from agrokontur.geo.contours import catalog
+
+    book = catalog()
+    items = [
+        item
+        for item in book.subjects
+        if item.code != "example-krai" and item.geom is not None and not item.geom.is_empty
+    ]
+    return items, STRtree([item.geom for item in items])
+
+
+def point_in_russia(lat: float, lon: float) -> bool:
+    if not coordinate_ok(lat, lon):
         return False
-    if _LON_EAST[0] <= lon <= _LON_EAST[1]:
-        return True
-    return _LON_WEST[0] <= lon <= _LON_WEST[1]
+    try:
+        from agrokontur.config import gpkg_path
+
+        items, tree = _russia_index(gpkg_path().stat().st_mtime)
+    except Exception:
+        return False
+    from shapely.geometry import Point
+
+    point = Point(float(lon), float(lat))
+    for index in tree.query(point):
+        geom = items[int(index)].geom
+        if geom is not None and geom.covers(point):
+            return True
+    return False
 
 
 def parse_school_coordinate(value: object) -> ParsedCoord:
@@ -103,8 +133,8 @@ def parse_school_coordinate(value: object) -> ParsedCoord:
         second = float(raw[1].replace(",", "."))
     except ValueError:
         return ParsedCoord(note="unparsed")
-    direct = _in_russia(first, second)
-    swapped = _in_russia(second, first)
+    direct = point_in_russia(first, second)
+    swapped = point_in_russia(second, first)
     if direct:
         return ParsedCoord(first, second, "")
     if swapped:
@@ -126,14 +156,36 @@ def school_candidates(folder: Path | None = None) -> list[Path]:
     return found
 
 
+def _decode_text(raw: bytes) -> str:
+    for encoding in ("utf-8-sig", "cp1251"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("кодировка файла не utf-8 и не windows-1251")
+
+
+def _csv_separator(sample: str) -> str:
+    try:
+        dialect = csv.Sniffer().sniff(sample[:8192], delimiters=";,\t")
+    except csv.Error:
+        return ";" if sample.count(";") > sample.count(",") else ","
+    return dialect.delimiter or ","
+
+
 def read_school_frame(path: Path) -> pd.DataFrame:
     suffix = path.suffix.casefold()
     if suffix == ".csv":
-        sample = path.read_text(encoding="utf-8-sig")[:4000]
-        sep = ";" if sample.count(";") >= sample.count(",") else ","
-        return pd.read_csv(path, dtype=str, sep=sep, encoding="utf-8-sig")
+        text = _decode_text(path.read_bytes())
+        if not text.strip():
+            raise ValueError("файл пустой")
+        frame = pd.read_csv(io.StringIO(text), dtype=str, sep=_csv_separator(text))
+        return frame
     if suffix == ".xlsx":
-        return pd.read_excel(path, dtype=str)
+        frame = pd.read_excel(path, dtype=str)
+        if frame is None:
+            raise ValueError("в книге нет листа")
+        return frame
     if suffix in {".sqlite", ".db"}:
         source = sqlite3.connect(path)
         tables = [
@@ -203,11 +255,16 @@ def _records(frame: pd.DataFrame) -> tuple[list[School], SchoolReport]:
             if len(report.notes) < 30:
                 report.notes.append(f"строка {ordinal}: нет наименования")
             continue
-        key = _reg_key(reg)
+        region = _cell(row, columns.get("region"))
+        if not region:
+            if len(report.notes) < 30:
+                report.notes.append(f"строка {ordinal}: регион пуст")
+        key = _reg_key(reg) or _reg_key(f"{name}|{_cell(row, columns.get('address'))}")
         if key and key in seen_reg:
             report.rejected += 1
             if len(report.notes) < 30:
-                report.notes.append(f"строка {ordinal}: повтор регистрационного номера {reg}")
+                reason = f"повтор регистрационного номера {reg}" if reg else "повтор наименования и адреса"
+                report.notes.append(f"строка {ordinal}: {reason}")
             continue
         if key:
             seen_reg.add(key)
@@ -235,8 +292,8 @@ def _records(frame: pd.DataFrame) -> tuple[list[School], SchoolReport]:
             full_name=_cell(row, columns.get("full_name")),
             address=_cell(row, columns.get("address")),
             address_plain=_cell(row, columns.get("address_plain")),
-            region=_cell(row, columns.get("region")),
-            leadership=_cell(row, columns.get("leadership")),
+            region=region,
+            leadership="",
             website=_cell(row, columns.get("website")),
             registered_on=_cell(row, columns.get("registered_on"))[:10],
             activity=_cell(row, columns.get("activity")),
@@ -306,7 +363,6 @@ def _org(school: School) -> Org:
         ownership=school.ownership,
         website=school.website,
         kind=school.activity,
-        ogrn=school.reg_number,
         lat=school.lat,
         lon=school.lon,
         precision="building" if has_point and status == "on_map" else "",
@@ -314,10 +370,46 @@ def _org(school: School) -> Org:
     )
 
 
+def _keep_previous(conn: sqlite3.Connection, path: Path, report: SchoolReport) -> SchoolReport:
+    """Плохой или пустой файл не стирает уже принятые школы и не мешает реестру компаний."""
+
+    report.source_name = path.name
+    if not report.notes:
+        report.notes.append("файл не принят, прежний реестр школ сохранён")
+    conn.execute(
+        """
+        INSERT INTO school_import (imported_at, source_name, accepted, rejected, without_coordinates, note)
+        VALUES (?,?,?,?,?,?)
+        """,
+        (
+            datetime.now(timezone.utc).isoformat(),
+            path.name,
+            0,
+            report.rejected,
+            report.without_coordinates,
+            report.text,
+        ),
+    )
+    conn.commit()
+    return report
+
+
 def import_schools(conn: sqlite3.Connection, path: Path) -> SchoolReport:
-    frame = read_school_frame(path)
+    try:
+        frame = read_school_frame(path)
+    except Exception as exc:
+        return _keep_previous(conn, path, SchoolReport(source_name=path.name, notes=[f"файл не прочитан: {exc}"]))
+    if frame is None or len(frame.index) == 0:
+        return _keep_previous(
+            conn,
+            path,
+            SchoolReport(source_name=path.name, notes=["в файле нет строк, прежний реестр школ сохранён"]),
+        )
     schools, report = _records(frame)
     report.source_name = path.name
+    if report.accepted == 0:
+        report.notes.append("ни одна строка не принята, прежний реестр школ сохранён")
+        return _keep_previous(conn, path, report)
     _attach_subjects(schools)
     # Статус «вне полигона» считается уже после привязки, поэтому организацию собираем заново.
     conn.execute("DELETE FROM school")
@@ -376,6 +468,13 @@ def import_schools(conn: sqlite3.Connection, path: Path) -> SchoolReport:
         """,
         (digest,),
     )
+    conn.execute(
+        """
+        INSERT INTO setting (key, value) VALUES ('school_source', ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        """,
+        (str(path.resolve()),),
+    )
     conn.commit()
     return report
 
@@ -390,7 +489,16 @@ def sync_schools(conn: sqlite3.Connection, folder: Path | None = None, *, force:
     saved = conn.execute("SELECT value FROM setting WHERE key='school_file'").fetchone()
     if not force and saved is not None and saved["value"] == digest:
         return None
-    return import_schools(conn, path)
+    try:
+        return import_schools(conn, path)
+    except Exception as exc:
+        report = SchoolReport(source_name=path.name, notes=[f"импорт не выполнен: {exc}"])
+        print(report.text, file=sys.stderr, flush=True)
+        try:
+            return _keep_previous(conn, path, report)
+        except Exception as nested:
+            print(f"протокол школ не записан: {nested}", file=sys.stderr, flush=True)
+            return report
 
 
 def school_count(conn: sqlite3.Connection) -> int:
@@ -442,20 +550,47 @@ def _schools_from_rows(rows) -> list[School]:
     return schools
 
 
+def schools_source_missing(conn: sqlite3.Connection) -> bool:
+    """Файл, из которого школы уже принимались, убран: слой выключен, строки в базе остаются."""
+
+    try:
+        row = conn.execute("SELECT value FROM setting WHERE key='school_source'").fetchone()
+    except sqlite3.OperationalError:
+        return False
+    if row is None:
+        return False
+    return not Path(row["value"] if isinstance(row, sqlite3.Row) else row[0]).is_file()
+
+
 def load_school_bundle(conn: sqlite3.Connection) -> tuple[list[Org], dict[str, School]]:
     try:
+        if schools_source_missing(conn):
+            return [], {}
         schools = load_schools(conn)
     except sqlite3.OperationalError:
         return [], {}
     return [_org(item) for item in schools], {item.row_id: item for item in schools}
 
 
+def _fixture_path(path: Path) -> bool:
+    try:
+        return _FIXTURE_MARK in path.resolve().as_posix()
+    except OSError:
+        return _FIXTURE_MARK in path.as_posix()
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Импорт реестра школ в SQLite")
     parser.add_argument("path", nargs="?", help="xlsx, csv или sqlite. Без пути берётся файл из data/raw")
+    parser.add_argument("--force", action="store_true", help="разрешить учебный файл из tests/fixtures в рабочую базу")
     args = parser.parse_args(argv)
     from agrokontur.storage.db import connect, init_db
 
+    if args.path and _fixture_path(Path(args.path)) and not args.force:
+        raise SystemExit(
+            "Это учебный файл из tests/fixtures. В рабочую базу он не пишется. "
+            "Для проверки укажите --force."
+        )
     conn = connect()
     init_db(conn)
     if args.path:

@@ -2,19 +2,24 @@
 
 from shapely.geometry import box
 
+from agrokontur.domain.metrics import build_header
 from agrokontur.domain.models import Filters, Org, Selection
+from agrokontur.domain.populations import populations
+from agrokontur.export.book import build_workbook
 from agrokontur.geo.contours import Territory
 from agrokontur.geo.population_filter import (
     BANDS,
+    FILL_WHEN_NARROWED,
     apply_population_filter,
     bands_covering,
     edge_pair,
     filter_active,
+    show_population_fill,
     span_of,
     values_of,
 )
 from agrokontur.geo.population_scale import POPULATION_SCALE
-from agrokontur.ui.view import build_slice, territory_table_rows
+from agrokontur.ui.view import build_slice, focus_population, territory_table_rows
 
 PALETTE = {
     1: "#D2E6B7",
@@ -121,6 +126,100 @@ def test_population_filter_limits_map_summary_and_table():
     opened = apply_population_filter(orgs, areas, matched, 0, None)
     assert opened.active is False
     assert len(opened.orgs) == len(orgs)
+
+
+def test_open_end_and_empty_classes_do_not_silently_drop_everything():
+    assert values_of("и выше", "и выше") == (500_000, None)
+    assert filter_active(500_000, None) is True
+    assert bands_covering(500_000, None) == ["от 500 тыс."]
+    assert span_of([]) == (0, None)
+    assert filter_active(*span_of([])) is False
+
+
+def test_narrow_filter_keeps_honest_share_and_names_the_drops():
+    areas, matched, orgs = _world()
+    bare = Territory("municipal", "mo-bare", "Без числа", "s", "south", box(6, 6, 7, 7))
+    areas.append(bare)
+    orgs.append(_org("co-bare", "company", 6.2, 6.2))
+    orgs.append(_org("co-sev", "company", 8, 8, subject="sevastopol"))
+    cut = apply_population_filter(orgs, areas, matched, 0, 50_000, {"sevastopol"})
+    assert cut.orgs_no_coordinates == 1
+    assert cut.orgs_no_mo_polygons == 1
+    assert cut.orgs_mo_no_data == 1
+    assert cut.areas_no_data >= 1
+    assert "без координат" in cut.caption
+    assert "субъект без полигонов МО" in cut.caption
+    assert "без данных о населении" in cut.caption
+    view = build_slice(
+        orgs,
+        [],
+        Selection(subject_codes={"s", "sevastopol"}),
+        Filters(),
+        geoms=[areas[0].geom],
+        fit_token="district:south",
+        territory_name="срез",
+        contour_note="",
+        show_revenue=False,
+        show_profit=False,
+        show_headcount=False,
+    )
+    focus_population(view, {org.row_id for org in cut.orgs}, [])
+    assert view.header.company_registry > view.header.company_map
+    assert view.header.share_text != "100,0 %"
+    assert any(org.row_id == "co-nocoord" for org in view.pops.quality)
+    assert [item["properties"]["row_id"] for item in view.points["company"]["features"]] == ["co-small"]
+
+
+def test_owner_keeps_fill_when_the_population_toggle_is_off():
+    assert FILL_WHEN_NARROWED is True
+    assert show_population_fill(False, True) is True
+    assert show_population_fill(False, False) is False
+    assert show_population_fill(True, False) is True
+
+
+def test_school_is_outside_education_filters_and_the_map_share():
+    school = _org("school-1", "school", 0.2, 0.2)
+    school.kind = ""
+    college = _org("suz-1", "suz", 0.3, 0.3)
+    college.kind = "Колледж"
+    company = _org("co-1", "company", 0.4, 0.4)
+    off = _org("co-2", "company", 0.5, 0.5)
+    off.status = "no_building"
+    off.lat = None
+    selection = Selection(subject_codes={"s"})
+    filters = Filters(types_on={"suz", "vuz", "company", "school"}, kinds={"Колледж"})
+    pops = populations([school, college, company, off], selection, filters)
+    assert {org.row_id for org in pops.registry} == {"school-1", "suz-1", "co-1", "co-2"}
+    header = build_header(
+        pops.registry,
+        [school, college, company],
+        [],
+        [],
+        None,
+        show_revenue=False,
+        show_profit=False,
+        show_headcount=False,
+    )
+    assert header.share_text == "66,7 %"
+
+
+def test_workbook_has_a_schools_sheet_and_a_schools_column():
+    school = _org("school-1", "school", 0.2, 0.2)
+    school.kind = "Общее образование"
+    company = _org("co-1", "company", 0.4, 0.4)
+    selection = Selection(subject_codes={"s"})
+    pops = populations([school, company], selection, Filters(types_on={"company", "school"}))
+    payload = build_workbook(pops, [], None, version_id=1, territory="срез", login="analyst", show_revenue=False, show_profit=False)
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    book = load_workbook(BytesIO(payload))
+    assert "Школы" in book.sheetnames
+    assert book["Школы"]["A2"].value == "school-1"
+    titles = [cell.value for cell in book["Территории"][1]]
+    assert "Школы в реестре" in titles
+    assert "Школы на карте" in titles
 
 
 def test_designer_palette_replaces_intermediate_steps():

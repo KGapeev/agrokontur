@@ -25,7 +25,7 @@ def test_totals_sheet_matches_header_and_warns_about_sites():
         show_profit=True,
     )
     book = load_workbook(BytesIO(payload))
-    assert set(book.sheetnames) == {"СУЗы", "Вузы", "Компании", "Территории", "Качество адресов", "Итоги", "Справка"}
+    assert set(book.sheetnames) == {"СУЗы", "Вузы", "Школы", "Компании", "Территории", "Качество адресов", "Итоги", "Справка"}
     companies = book["Компании"]
     assert companies["A2"].value == NOTE
     totals = {row[0].value: row[1].value for row in book["Итоги"].iter_rows(max_col=2)}

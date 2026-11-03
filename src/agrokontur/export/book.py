@@ -55,20 +55,23 @@ def build_workbook(
     show_profit: bool = True,
     show_headcount: bool = False,
     formed_at: datetime | None = None,
+    header: Header | None = None,
 ) -> bytes:
-    header = build_header(
-        pops.registry,
-        pops.on_map,
-        pops.signal_rows,
-        financials,
-        year,
-        show_revenue=show_revenue,
-        show_profit=show_profit,
-        show_headcount=show_headcount,
-    )
+    if header is None:
+        header = build_header(
+            pops.registry,
+            pops.on_map,
+            pops.signal_rows,
+            financials,
+            year,
+            show_revenue=show_revenue,
+            show_profit=show_profit,
+            show_headcount=show_headcount,
+        )
     book = Workbook()
     _education_sheet(book.active, "СУЗы", [org for org in pops.registry if org.type == "suz"])
     _education_sheet(book.create_sheet("Вузы"), "Вузы", [org for org in pops.registry if org.type == "vuz"])
+    _school_sheet(book.create_sheet("Школы"), [org for org in pops.registry if org.type == "school"])
     _company_sheet(book.create_sheet("Компании"), pops.registry, header)
     _territory_sheet(book.create_sheet("Территории"), pops, header)
     _quality_sheet(book.create_sheet("Качество адресов"), pops.quality)
@@ -92,6 +95,28 @@ def _education_sheet(sheet, title: str, rows: list[Org]) -> None:
                 marker_label(org),
                 "филиал" if org.is_branch else "головная",
             ]
+        )
+
+
+def _school_sheet(sheet, rows: list[Org]) -> None:
+    sheet.title = "Школы"
+    _header_row(
+        sheet,
+        ["Наименование", "Краткое наименование", "Субъект", "Адрес", "Сайт", "Вид деятельности", "Форма собственности", "Статус метки"],
+    )
+    for org in rows:
+        _append(
+            sheet,
+            [
+                org.name,
+                org.short_name,
+                org.subject_name,
+                org.address,
+                org.website,
+                org.kind,
+                org.ownership,
+                marker_label(org),
+            ],
         )
 
 
@@ -146,7 +171,22 @@ def _company_sheet(sheet, registry: list[Org], header: Header) -> None:
 
 def _territory_sheet(sheet, pops: Populations, header: Header) -> None:
     sheet.title = "Территории"
-    _header_row(sheet, ["Субъект", "СУЗы в реестре", "СУЗы на карте", "Вузы в реестре", "Вузы на карте", "Компании в реестре", "Компании на карте", "Сумма выручки, руб.", "Сигнал"])
+    _header_row(
+        sheet,
+        [
+            "Субъект",
+            "СУЗы в реестре",
+            "СУЗы на карте",
+            "Вузы в реестре",
+            "Вузы на карте",
+            "Школы в реестре",
+            "Школы на карте",
+            "Компании в реестре",
+            "Компании на карте",
+            "Сумма выручки, руб.",
+            "Сигнал",
+        ],
+    )
     grouped: dict[str, list[Org]] = {}
     for org in pops.territorial:
         grouped.setdefault(org.subject_code, []).append(org)
@@ -159,6 +199,8 @@ def _territory_sheet(sheet, pops: Populations, header: Header) -> None:
                 sum(1 for org in rows if org.type == "suz" and org.status == "on_map"),
                 sum(1 for org in rows if org.type == "vuz"),
                 sum(1 for org in rows if org.type == "vuz" and org.status == "on_map"),
+                sum(1 for org in rows if org.type == "school"),
+                sum(1 for org in rows if org.type == "school" and org.status == "on_map"),
                 sum(1 for org in rows if org.type == "company"),
                 sum(1 for org in rows if org.type == "company" and org.status == "on_map"),
                 float(header.revenue.total) if header.revenue.total is not None else None,

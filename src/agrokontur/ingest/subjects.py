@@ -29,8 +29,25 @@ _EXTRA = {
     "Кемеровская область": ("кемеровская область - кузбасс", "кемеровская обл. - кузбасс"),
     "Республика Крым": ("респ. крым", "респ крым"),
     "Севастополь": ("город севастополь", "г. севастополь", "севастополь г"),
-    "Донецкая Народная Республика": ("днр",),
-    "Луганская Народная Республика": ("лнр",),
+    "Донецкая Народная Республика": ("днр", "донецкая обл", "донецкая обл.", "донецкая область"),
+    "Луганская Народная Республика": ("лнр", "луганская обл", "луганская обл.", "луганская область"),
+}
+
+# «ул. Крым» — улица, не республика. Короткий псевдоним после этих слов не срабатывает.
+_STREET = {
+    "ул",
+    "улица",
+    "пр",
+    "проспект",
+    "пер",
+    "переулок",
+    "ш",
+    "шоссе",
+    "наб",
+    "бульвар",
+    "пл",
+    "площадь",
+    "проезд",
 }
 
 
@@ -112,6 +129,14 @@ def alias_index(book: Catalog) -> list[tuple[str, str]]:
     return pairs
 
 
+def _street_krym(norm: str, found: int, alias: str) -> bool:
+    if alias != "крым":
+        return False
+    before = norm[:found].rstrip(" .,")
+    token = before.split()[-1].strip(".") if before.split() else ""
+    return token in _STREET
+
+
 def resolve_subject(text: str, book: Catalog, aliases: list[tuple[str, str]] | None = None) -> Territory | None:
     raw = (text or "").strip()
     if not raw:
@@ -121,12 +146,18 @@ def resolve_subject(text: str, book: Catalog, aliases: list[tuple[str, str]] | N
         return exact
     norm = _norm(raw)
     table = aliases if aliases is not None else alias_index(book)
+    # Город федерального значения назван рядом с республикой: это Севастополь, не Крым.
+    for alias, code in table:
+        if code != "sevastopol":
+            continue
+        if alias == norm or _bounded(norm, alias) is not None:
+            return book.by_code(code)
     best: tuple[int, int, str] | None = None
     for alias, code in table:
         if alias == norm:
             return book.by_code(code)
         found = _bounded(norm, alias)
-        if found is None:
+        if found is None or _street_krym(norm, found, alias):
             continue
         rank = (len(alias), -found)
         if best is None or rank > (best[0], best[1]):

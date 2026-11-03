@@ -48,11 +48,11 @@ class PopulationScale:
 POPULATION_SCALE = PopulationScale(
     mode="thresholds",
     zero_color="#E6E7E8",
-    zero_label="0",
+    zero_label="0 — не живут",
     unknown_swatch="#8B9293",
     unknown_label="нет данных",
     flat_color="#E6E7E8",
-    fill_opacity=0.72,
+    fill_opacity=0.75,
     legend_title="Население",
     toggle_help=(
         "Заливка муниципальных округов по численности. "
@@ -61,12 +61,12 @@ POPULATION_SCALE = PopulationScale(
     ),
     stops=(
         ScaleStop(1, "#D2E6B7", "до 1 тыс."),
-        ScaleStop(1000, "#B2D88E", "1–5"),
-        ScaleStop(5000, "#8EC661", "5–10"),
-        ScaleStop(10_000, "#A4AB34", "10–25"),
-        ScaleStop(25_000, "#C18201", "25–50"),
-        ScaleStop(50_000, "#CB5B25", "50–100"),
-        ScaleStop(100_000, "#C92A28", "100–500"),
+        ScaleStop(1000, "#B2D88E", "1–5 тыс."),
+        ScaleStop(5000, "#8EC661", "5–10 тыс."),
+        ScaleStop(10_000, "#A4AB34", "10–25 тыс."),
+        ScaleStop(25_000, "#C18201", "25–50 тыс."),
+        ScaleStop(50_000, "#CB5B25", "50–100 тыс."),
+        ScaleStop(100_000, "#C92A28", "100–500 тыс."),
         ScaleStop(500_000, "#B3012C", "от 500 тыс."),
     ),
 )

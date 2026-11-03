@@ -56,7 +56,8 @@ def test_log_stops_and_thresholds_come_from_the_scale_object():
     paint = population_paint(10_000, [10_000], stepped)
     assert paint is not None and paint.opacity == 0.8
     legend = population_legend([10_000], stepped)
-    assert legend[0] == {"color": "#111111", "label": "ноль"}
+    assert legend[0] == {"color": "#CC0000", "label": "от 10 000"}
+    assert {"color": "#111111", "label": "ноль"} in legend
     assert {"color": "#CC0000", "label": "от 10 000"} in legend
     assert legend[-1]["label"] == "пусто"
 
@@ -65,7 +66,9 @@ def test_log_stops_and_thresholds_come_from_the_scale_object():
     props = fills["features"][0]["properties"]
     assert props["fill"] == "#CC0000"
     assert props["fill_opacity"] == 0.8
-    assert legend[0]["label"] == "ноль"
+    assert legend[0]["label"].startswith("от 10 000")
+    assert any(row["label"].startswith("ноль") for row in legend)
+    assert legend[-1]["label"].startswith("пусто")
 
 
 def test_approved_scale_is_nine_classes_and_lives_in_one_file():

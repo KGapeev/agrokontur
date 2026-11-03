@@ -69,7 +69,8 @@ def company_filter_active(filters: Filters) -> bool:
 
 
 def _education_ok(org: Org, filters: Filters) -> bool:
-    if org.type == "company":
+    # Школы — отдельный реестр: вид, учредитель и филиал вузов и СУЗов их не режут.
+    if org.type in {"company", "school"}:
         return True
     if filters.kinds and org.kind not in filters.kinds:
         return False

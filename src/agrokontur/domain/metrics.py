@@ -81,7 +81,10 @@ def build_header(
         show_profit=show_profit,
         show_headcount=show_headcount,
         ratio_text=format_ratio(_count(registry, "company"), education),
-        share_text=format_percent(len(on_map), len(registry)),
+        share_text=format_percent(
+            sum(1 for org in on_map if org.type != "school"),
+            sum(1 for org in registry if org.type != "school"),
+        ),
         revenue_message=_money_message(companies, revenue, show_revenue),
         profit_message=_money_message(companies, profit, show_profit),
         signal_list=signals(signal_rows),
