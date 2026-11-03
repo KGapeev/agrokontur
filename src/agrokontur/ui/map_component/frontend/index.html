@@ -22,6 +22,11 @@
     .suz { background: #FCBC48; border-radius: 50%; }
     .vuz { background: #9CD83C; transform: rotate(45deg); width: 11px; height: 11px; }
     .company { background: #5858F8; }
+    .school {
+      background: #5FC9E5;
+      clip-path: polygon(50% 0, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
+      box-shadow: 0 0 0 2px #ffffff;
+    }
     .copy { opacity: 0.8; }
     .maplibregl-ctrl-attrib { font-size: 11px !important; }
   </style>
@@ -34,11 +39,16 @@
     <span><i class="swatch suz"></i>СУЗ</span>
     <span><i class="swatch vuz"></i>вуз</span>
     <span><i class="swatch company"></i>компания</span>
+    <span><i class="swatch school"></i>школа</span>
     <span class="copy">© OpenStreetMap</span>
   </div>
   <script src="maplibre-gl.js?v=2"></script>
   <script>
     const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "" };
+    const KINDS = ["suz", "vuz", "company", "school"];
+    const KIND_COLOR = { suz: "#FCBC48", vuz: "#9CD83C", company: "#5858F8", school: "#5FC9E5" };
+    const KIND_STROKE = { suz: "#4D5759", vuz: "#4D5759", company: "#4D5759", school: "#FFFFFF" };
+    const KIND_TEXT = { suz: "#4D5759", vuz: "#4D5759", company: "#ffffff", school: "#4D5759" };
     const empty = { type: "FeatureCollection", features: [] };
     const blankStyle = {
       version: 8,
@@ -126,8 +136,7 @@
         source: "outline",
         paint: { "line-color": "#4D5759", "line-width": 2 }
       });
-      const colors = { suz: "#FCBC48", vuz: "#9CD83C", company: "#5858F8" };
-      ["suz", "vuz", "company"].forEach((kind) => {
+      KINDS.forEach((kind) => {
         map.addSource(kind, {
           type: "geojson",
           data: empty,
@@ -141,9 +150,9 @@
           source: kind,
           filter: ["has", "point_count"],
           paint: {
-            "circle-color": colors[kind],
+            "circle-color": KIND_COLOR[kind],
             "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 26],
-            "circle-stroke-color": "#4D5759",
+            "circle-stroke-color": KIND_STROKE[kind],
             "circle-stroke-width": 2
           }
         });
@@ -157,7 +166,7 @@
             "text-font": ["Noto Sans Regular"],
             "text-size": 13
           },
-          paint: { "text-color": kind === "company" ? "#ffffff" : "#4D5759" }
+          paint: { "text-color": KIND_TEXT[kind] }
         });
         map.addLayer({
           id: "points-" + kind,
@@ -191,13 +200,13 @@
       });
     }
 
-    function hatchImage() {
+    function hatchImage(color) {
       const canvas = document.createElement("canvas");
       canvas.width = 16;
       canvas.height = 16;
       const ctx = canvas.getContext("2d");
       ctx.clearRect(0, 0, 16, 16);
-      ctx.strokeStyle = "#4D5759";
+      ctx.strokeStyle = color || "#4D5759";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(0, 16);
@@ -251,7 +260,8 @@
         const line = document.createElement("div");
         const swatch = document.createElement("i");
         if (row.pattern === "hatch") {
-          swatch.style.background = "repeating-linear-gradient(135deg, #4D5759 0 2px, #F6F7F4 2px 6px)";
+          const hatch = style.hatch || "#4D5759";
+          swatch.style.background = "repeating-linear-gradient(135deg, " + hatch + " 0 2px, #F6F7F4 2px 6px)";
         } else {
           swatch.style.background = row.color || "#ffffff";
         }
@@ -264,7 +274,14 @@
     function apply(spec) {
       if (!state.map || !state.ready) return;
       ensureLayers();
-      ["suz", "vuz", "company"].forEach((kind) => {
+      const hatch = ((spec && spec.population_style) || {}).hatch || "#4D5759";
+      if (!state.map.hasImage("pop-hatch")) {
+        state.map.addImage("pop-hatch", hatchImage(hatch), { pixelRatio: 2 });
+      } else if (state.hatch !== hatch && state.map.updateImage) {
+        state.map.updateImage("pop-hatch", hatchImage(hatch));
+      }
+      state.hatch = hatch;
+      KINDS.forEach((kind) => {
         const source = state.map.getSource(kind);
         if (source) source.setData((spec.points && spec.points[kind]) || empty);
       });
@@ -291,7 +308,7 @@
         return;
       }
       if (id === state.flew || !state.map) return;
-      const kinds = ["company", "vuz", "suz"];
+      const kinds = ["company", "vuz", "suz", "school"];
       for (let i = 0; i < kinds.length; i += 1) {
         const features = ((spec.points && spec.points[kinds[i]]) || empty).features || [];
         for (let j = 0; j < features.length; j += 1) {

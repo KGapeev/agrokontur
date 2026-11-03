@@ -29,9 +29,23 @@ from agrokontur.domain.status import marker_label
 from agrokontur.domain.territory import coordinate_ok
 from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
 from agrokontur.geo.contours import UNAPPROVED, catalog
+from agrokontur.domain.schools import card_lines
 from agrokontur.geo.municipal import map_areas, match_population
+from agrokontur.geo.population_filter import (
+    BANDS,
+    EDGE_LABELS,
+    PopulationCut,
+    apply_population_filter,
+    areas_in_scope,
+    bands_covering,
+    edge_pair,
+    filter_active,
+    span_of,
+    values_of,
+)
 from agrokontur.geo.population_scale import POPULATION_SCALE, population_style
 from agrokontur.ingest.population import load_population
+from agrokontur.ingest.schools import load_school_bundle, school_count
 from agrokontur.ingest.place import attach_contours, refresh_status
 from agrokontur.ingest.publish import (
     PublishError,
@@ -55,6 +69,7 @@ from agrokontur.ui.view import (
     build_slice,
     company_chart_bars,
     filters_from,
+    territory_table_rows,
     money_bound,
     moscow_clock,
     moscow_date,
@@ -72,7 +87,7 @@ ROLE_LABEL = {
     "product_owner": "владелец продукта",
     "access_admin": "администратор доступа",
 }
-TYPE_LABEL = {"suz": "СУЗ", "vuz": "вуз", "company": "компания"}
+TYPE_LABEL = {"suz": "СУЗ", "vuz": "вуз", "company": "компания", "school": "школа"}
 VERSION_ROLES = {"methodologist", "steward", "product_owner"}
 FIELDS = (
     ("name", "Наименование", True),
@@ -104,7 +119,7 @@ FIELDS = (
 def _icons() -> dict[str, str]:
     root = Path(__file__).resolve().parent / "assets" / "markers"
     icons = {}
-    for name in ("suz", "vuz", "company"):
+    for name in ("suz", "vuz", "company", "school"):
         raw = (root / f"{name}.png").read_bytes()
         icons[name] = "data:image/png;base64," + base64.b64encode(raw).decode()
     return icons
@@ -454,22 +469,44 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     st.markdown(f'<div class="ak-warn">{html.escape(UNAPPROVED)}</div>', unsafe_allow_html=True)
     if note:
         st.caption(note)
-    base = populations(orgs, selection, financials=financials)
+    school_orgs, school_cards = load_school_bundle(conn)
     population_rows = load_population(conn)
     left, right = st.columns([1, 2.3], gap="medium")
     with left:
         _population_toggle(bool(population_rows))
+        lo, hi = _population_range(bool(population_rows))
         with st.container(key="filters"):
             st.markdown("**Слои**")
             _checkbox("СУЗы", "type_suz", True)
             _checkbox("Вузы", "type_vuz", True)
             _checkbox("Компании", "type_company", True)
+            if school_orgs:
+                _checkbox("Школы", "type_school", True)
+            else:
+                st.checkbox(
+                    "Школы",
+                    value=False,
+                    disabled=True,
+                    help=(
+                        "Реестр школ пуст. Положите xlsx, csv или sqlite в data/raw "
+                        "(в имени файла — «schools» или «школ») и выполните "
+                        "python -m agrokontur.ingest.schools."
+                    ),
+                )
             _checkbox("Скрыть чужой тип, если заполнен только свой фильтр", "hide_others", False)
+            working = list(orgs)
+            if school_orgs and st.session_state.get(_layer_key("type_school"), False):
+                working.extend(school_orgs)
+            cut = _population_cut(book, selection, working, population_rows, lo, hi)
+            shown = cut.orgs if cut.active else working
+            base = populations(shown, selection, financials=financials)
             filters, filter_error = _filter_widgets(base, financials, meta)
             if filter_error:
                 st.error(filter_error)
+            if cut.active:
+                st.caption(cut.caption)
     view = build_slice(
-        orgs,
+        shown,
         financials,
         selection,
         filters,
@@ -481,10 +518,12 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
         show_profit=bool(meta["show_profit"]),
         show_headcount=bool(meta["show_headcount"]),
     )
-    _attach_areas(view, book, selection, population_rows)
+    _attach_areas(view, book, selection, population_rows, cut)
     with right:
+        if cut.active:
+            st.caption(cut.caption)
         _draw_map(view)
-    _org_dialog_if_selected(view, orgs, financials, index)
+    _org_dialog_if_selected(view, shown, financials, index, school_cards)
     _metrics(view, financials, int(meta["id"]))
     _signals(view)
     _tables(view, financials, index, conn, user, meta, stamp)
@@ -537,6 +576,70 @@ def _territory_widgets(book):
     return district_code, subject_code, settlement_code, municipal_code
 
 
+def _pair(value) -> tuple[str, str] | None:
+    if isinstance(value, (tuple, list)) and len(value) == 2 and all(item in EDGE_LABELS for item in value):
+        return (value[0], value[1])
+    return None
+
+
+def _sync_pop_from_slider() -> None:
+    pair = _pair(st.session_state.get("pop_range"))
+    if pair is None:
+        return
+    lo, hi = values_of(pair[0], pair[1])
+    st.session_state.pop_bands = bands_covering(lo, hi)
+
+
+def _sync_pop_from_bands() -> None:
+    lo, hi = span_of(list(st.session_state.pop_bands or []))
+    st.session_state.pop_bands = bands_covering(lo, hi)
+    st.session_state.pop_range = edge_pair(lo, hi)
+
+
+def _population_range(has_rows: bool) -> tuple[int, int | None]:
+    if not has_rows:
+        st.caption("Фильтр численности выключен: нет таблицы населения.")
+        return 0, None
+    # value из двух подписей делает ползунок диапазоном. Одно значение в состоянии
+    # остаётся от прежнего одиночного ползунка — его убираем до создания виджета.
+    if _pair(st.session_state.get("pop_range")) is None and "pop_range" in st.session_state:
+        del st.session_state["pop_range"]
+    st.select_slider(
+        "Население, от и до",
+        options=list(EDGE_LABELS),
+        value=("0", "и выше"),
+        key="pop_range",
+        on_change=_sync_pop_from_slider,
+        help="Правая граница не входит в диапазон. Отметка «50 тыс.» значит «до 50 тыс.».",
+    )
+    st.multiselect(
+        "Классы населения",
+        [band.label for band in BANDS],
+        key="pop_bands",
+        on_change=_sync_pop_from_bands,
+        help="Классы и ползунок держат один непрерывный диапазон. Территория без численности в фильтр не входит.",
+    )
+    pair = _pair(st.session_state.get("pop_range"))
+    if pair is None:
+        return 0, None
+    return values_of(pair[0], pair[1])
+
+
+def _population_cut(book, selection, orgs, population_rows, lo: int, hi: int | None) -> PopulationCut:
+    active = bool(population_rows) and filter_active(lo, hi)
+    if not active:
+        return PopulationCut(False, list(orgs), [], 0, 0, 0, len(orgs), len(orgs), 0)
+    areas = areas_in_scope(
+        _areas_for(book, selection),
+        [item for item in book.municipalities if item.geom is not None and not item.geom.is_empty],
+        active=True,
+        russia=selection.is_russia,
+    )
+    matched = match_population(areas, population_rows, book)
+    pre = populations(orgs, selection).territorial
+    return apply_population_filter(pre, areas, matched, lo, hi)
+
+
 def _population_toggle(has_rows: bool) -> None:
     if has_rows:
         st.toggle("Население", key="population", help=POPULATION_SCALE.toggle_help)
@@ -551,7 +654,17 @@ def _population_toggle(has_rows: bool) -> None:
     )
 
 
-def _attach_areas(view, book, selection, population_rows) -> None:
+def _attach_areas(view, book, selection, population_rows, cut: PopulationCut | None = None) -> None:
+    if cut is not None and cut.active:
+        areas = cut.areas
+        enabled = bool(population_rows) and bool(areas)
+        matched = match_population(areas, population_rows, book) if enabled else {}
+        fills, lines, legend = map_areas(areas, matched, enabled)
+        view.areas = fills
+        view.area_lines = lines
+        view.population_legend = legend
+        view.population_style = population_style() if legend else {}
+        return
     areas = _areas_for(book, selection)
     enabled = bool(st.session_state.get("population")) and bool(population_rows) and bool(areas)
     matched = match_population(areas, population_rows, book) if enabled else {}
@@ -600,6 +713,7 @@ def _filter_widgets(base, financials, meta):
         "type_suz": st.session_state[_layer_key("type_suz")],
         "type_vuz": st.session_state[_layer_key("type_vuz")],
         "type_company": st.session_state[_layer_key("type_company")],
+        "type_school": bool(st.session_state.get(_layer_key("type_school"), False)),
         "search": st.session_state.search,
         "hide_others": st.session_state[_layer_key("hide_others")],
         "kinds": st.session_state.kinds,
@@ -714,12 +828,22 @@ def _org_dialog(card) -> None:
         st.write("других строк среза в этом контуре нет")
 
 
-def _org_dialog_if_selected(view, orgs, financials, index) -> None:
+@st.dialog("Школа", width="large", on_dismiss=_dismiss_card)
+def _school_dialog(name: str, lines: list[tuple[str, str]]) -> None:
+    st.markdown(f"**{html.escape(name)}**")
+    for label, value in lines:
+        st.text(f"{label}: {value}")
+
+
+def _org_dialog_if_selected(view, orgs, financials, index, school_cards=None) -> None:
     selected = st.session_state.get("selected") or ""
     if not selected:
         return
     org = next((item for item in orgs if item.row_id == selected), None)
     if org is None:
+        return
+    if org.type == "school" and school_cards and org.row_id in school_cards:
+        _school_dialog(org.name, card_lines(school_cards[org.row_id]))
         return
     neighbors = [
         item.name
@@ -746,9 +870,15 @@ def _metrics(view, financials, version_id: int) -> None:
         _card("СУЗы", str(header.suz_map), f"на карте · в реестре {header.suz_registry}", "suz"),
         _card("Вузы", str(header.vuz_map), f"на карте · в реестре {header.vuz_registry}", "vuz"),
         _card("Компании", str(header.company_map), f"на карте · в реестре {header.company_registry}", "company"),
+    ]
+    if "school" in view.filters.types_on:
+        school_registry = sum(1 for org in view.pops.registry if org.type == "school")
+        school_map = sum(1 for org in view.pops.on_map if org.type == "school")
+        cards.insert(2, _card("Школы", str(school_map), f"на карте · в реестре {school_registry}", "school"))
+    cards.extend([
         _card("Площадок на одну образовательную", header.ratio_text, "отношение компаний реестра к СУЗам и вузам", "ratio"),
         _card("Доля на карте", header.share_text, "строки с меткой от строк реестра", "ratio"),
-    ]
+    ])
     money = []
     sites = header.company_registry
     if header.show_revenue:
@@ -825,16 +955,18 @@ def _signals(view) -> None:
 
 
 def _tables(view, financials, index, conn, user, meta, stamp: str) -> None:
-    tabs = st.tabs(["СУЗы", "Вузы", "Компании", "Территории", "Качество адресов"])
+    tabs = st.tabs(["СУЗы", "Вузы", "Школы", "Компании", "Территории", "Качество адресов"])
     with tabs[0]:
         _org_table([org for org in view.pops.registry if org.type == "suz"], "suz", False, view, financials, index, conn, user, meta, stamp)
     with tabs[1]:
         _org_table([org for org in view.pops.registry if org.type == "vuz"], "vuz", False, view, financials, index, conn, user, meta, stamp)
     with tabs[2]:
-        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, index, conn, user, meta, stamp)
+        _school_table(view, financials, index, conn, user, meta, stamp)
     with tabs[3]:
-        _territory_table(view)
+        _org_table([org for org in view.pops.registry if org.type == "company"], "company", True, view, financials, index, conn, user, meta, stamp)
     with tabs[4]:
+        _territory_table(view)
+    with tabs[5]:
         if view.pops.unmatched:
             st.caption(f"Без субъекта, видно только по России: {len(view.pops.unmatched)}")
         _org_table(view.pops.quality, "quality", False, view, financials, index, conn, user, meta, stamp)
@@ -924,26 +1056,25 @@ def _org_table(rows, key: str, company: bool, view, financials, index, conn, use
         st.rerun()
 
 
+def _school_table(view, financials, index, conn, user, meta, stamp: str) -> None:
+    rows = [org for org in view.pops.registry if org.type == "school"]
+    if not rows:
+        if school_count(conn) == 0:
+            _empty(
+                "Реестр школ не подключён",
+                "Положите файл в data/raw и выполните python -m agrokontur.ingest.schools. Пока файла нет, слой выключен.",
+            )
+            return
+        _empty("В срезе нет строк", "Смягчите фильтр или выберите другую территорию.")
+        return
+    _org_table(rows, "school", False, view, financials, index, conn, user, meta, stamp)
+
+
 def _territory_table(view) -> None:
-    grouped: dict[str, list] = {}
-    for org in view.pops.territorial:
-        grouped.setdefault(org.subject_code, []).append(org)
-    if not grouped:
+    records = territory_table_rows(view)
+    if not records:
         st.write("В контуре нет строк реестра")
         return
-    signal_codes = {item.subject_code for item in view.header.signal_list}
-    records = []
-    for code, rows in sorted(grouped.items(), key=lambda item: subject_heading(item[0], item[1][0].subject_name)):
-        records.append(
-            {
-                "Субъект": subject_heading(code, rows[0].subject_name),
-                "СУЗы": sum(1 for org in rows if org.type == "suz"),
-                "Вузы": sum(1 for org in rows if org.type == "vuz"),
-                "Компании": sum(1 for org in rows if org.type == "company"),
-                "На карте": sum(1 for org in rows if org.status == "on_map"),
-                "Сигнал": "да" if code in signal_codes else "нет",
-            }
-        )
     st.dataframe(pd.DataFrame(records), hide_index=True, width="stretch")
 
 

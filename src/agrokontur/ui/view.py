@@ -12,7 +12,13 @@ from agrokontur.domain.indicators import BY_CODE, INDICATORS, SNAPSHOT_YEAR, hid
 from agrokontur.domain.metrics import Header, build_header
 from agrokontur.domain.models import CompanyAttr, Filters, MoneyCell, Org, Selection
 from agrokontur.domain.money import PART_CONFLICT, aggregate, format_millions
-from agrokontur.domain.populations import Populations, company_filter_active, education_filter_active, populations
+from agrokontur.domain.populations import (
+    Populations,
+    company_filter_active,
+    education_filter_active,
+    populations,
+    subject_heading,
+)
 from agrokontur.domain.status import marker_label
 from agrokontur.geo.contours import Catalog, outline_and_mask, polygonal
 
@@ -112,6 +118,8 @@ def filters_from(values: dict, year: int | None) -> Filters:
         types.add("vuz")
     if values.get("type_company", True):
         types.add("company")
+    if values.get("type_school"):
+        types.add("school")
     branch = values.get("branch") or "все"
     if branch in {"головная", "head"}:
         branch_code = "head"
@@ -236,7 +244,7 @@ def company_chart_bars(rows: list[Org], subject_codes: set[str] | None) -> tuple
 
 
 def _points(rows: list[Org]) -> dict[str, dict]:
-    grouped = {key: [] for key in ("suz", "vuz", "company")}
+    grouped = {key: [] for key in ("suz", "vuz", "company", "school")}
     for org in rows:
         if org.type not in grouped or org.lat is None or org.lon is None:
             continue
@@ -327,7 +335,7 @@ FIELD_ORDER = (
     "in_sample",
 )
 
-TYPE_LABEL = {"suz": "СУЗ", "vuz": "вуз", "company": "компания"}
+TYPE_LABEL = {"suz": "СУЗ", "vuz": "вуз", "company": "компания", "school": "школа"}
 STATUS_COLUMN = "Статус"
 PARTICIPATION_COLUMN = "Участие"
 MISSING_YEAR = "—"
@@ -851,6 +859,30 @@ def build_org_card(
     )
 
 
+def territory_table_rows(view: Slice) -> list[dict[str, object]]:
+    """Сводная таблица внизу страницы. Считает тот же территориальный срез, что шапка и карта."""
+
+    grouped: dict[str, list[Org]] = {}
+    for org in view.pops.territorial:
+        grouped.setdefault(org.subject_code, []).append(org)
+    signal_codes = {item.subject_code for item in view.header.signal_list}
+    records = []
+    ordered = sorted(grouped.items(), key=lambda item: subject_heading(item[0], item[1][0].subject_name))
+    for code, rows in ordered:
+        records.append(
+            {
+                "Субъект": subject_heading(code, rows[0].subject_name),
+                "СУЗы": sum(1 for org in rows if org.type == "suz"),
+                "Вузы": sum(1 for org in rows if org.type == "vuz"),
+                "Школы": sum(1 for org in rows if org.type == "school"),
+                "Компании": sum(1 for org in rows if org.type == "company"),
+                "На карте": sum(1 for org in rows if org.status == "on_map"),
+                "Сигнал": "да" if code in signal_codes else "нет",
+            }
+        )
+    return records
+
+
 def build_slice(
     orgs: list[Org],
     financials: list[MoneyCell],
@@ -866,7 +898,7 @@ def build_slice(
     show_headcount: bool,
 ) -> Slice:
     pops = populations(orgs, selection, filters, financials)
-    layers_changed = filters.types_on != {"suz", "vuz", "company"}
+    layers_changed = (set(filters.types_on) - {"school"}) != {"suz", "vuz", "company"}
     attribute_on = (
         layers_changed
         or bool(filters.search.strip())

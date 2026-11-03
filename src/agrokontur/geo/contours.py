@@ -182,6 +182,7 @@ def load_catalog() -> Catalog:
             districts[raw["district_code"]] = raw["name"]
     subjects.sort(key=lambda item: item.name)
     municipalities = _load_municipalities()
+    _bind_unassigned(municipalities, subjects)
     return Catalog(subjects, settlements, districts, municipalities)
 
 
@@ -220,6 +221,23 @@ def _load_municipalities() -> list[Territory]:
         )
     items.sort(key=lambda item: item.name)
     return items
+
+
+def _bind_unassigned(items: list[Territory], subjects: list[Territory]) -> None:
+    """Полигон МО без субъекта (Крым в старой сборке) берёт код по имени файла региона."""
+
+    by_name: dict[str, Territory] = {}
+    for subject in subjects:
+        by_name.setdefault(fold(subject.name), subject)
+    for item in items:
+        if item.subject_code or not item.region_file:
+            continue
+        subject = by_name.get(fold(item.region_file))
+        if subject is None:
+            continue
+        item.subject_code = subject.code
+        if not item.district_code:
+            item.district_code = subject.district_code
 
 
 def outline_and_mask(geoms: list[BaseGeometry]) -> tuple[dict, dict, list[list[float]] | None]:

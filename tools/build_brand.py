@@ -29,6 +29,23 @@ def _base() -> tuple[Image.Image, ImageDraw.ImageDraw]:
     return image, ImageDraw.Draw(image)
 
 
+def _school_marker() -> None:
+    """Шестиугольник с белым ореолом. Буква «Ш» не совпадает с С, В и К."""
+
+    import math
+
+    image, draw = _base()
+    draw.ellipse((1, 1, 62, 62), fill="#FFFFFF")
+    radius = 22
+    points = []
+    for step in range(6):
+        angle = math.radians(-90 + step * 60)
+        points.append((32 + radius * math.cos(angle), 32 + radius * math.sin(angle)))
+    draw.polygon(points, fill="#5FC9E5", outline=GRAPHITE)
+    _letter(draw, 64, "Ш", GRAPHITE, ImageFont.truetype(FONT, 22))
+    image.save(MARKERS / "school.png")
+
+
 def build() -> None:
     MARKERS.mkdir(parents=True, exist_ok=True)
     font = ImageFont.truetype(FONT, 30)
@@ -46,6 +63,8 @@ def build() -> None:
     draw.rounded_rectangle((4, 4, 59, 59), radius=6, fill="#5858F8", outline=GRAPHITE, width=4)
     _letter(draw, 64, "К", "#FFFFFF", font)
     image.save(MARKERS / "company.png")
+
+    _school_marker()
 
     BRAND.parent.mkdir(parents=True, exist_ok=True)
     if not BRAND.is_file():

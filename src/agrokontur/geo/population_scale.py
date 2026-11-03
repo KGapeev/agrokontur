@@ -43,14 +43,13 @@ class PopulationScale:
     stops: tuple[ScaleStop, ...]
 
 
-# Утверждённые классы: 0 и восемь порогов, от #E6E7E8 до #B3012C.
-# Промежуточные цвета — равные шаги между этими концами (9 классов).
-# «Нет данных» — не цвет, а штриховка: null не становится нулём.
+# Утверждённая палитра дизайнера: 0 и восемь классов.
+# «Нет данных» — штриховка цветом unknown_swatch, null не становится нулём.
 POPULATION_SCALE = PopulationScale(
     mode="thresholds",
     zero_color="#E6E7E8",
     zero_label="0",
-    unknown_swatch="#F6F7F4",
+    unknown_swatch="#8B9293",
     unknown_label="нет данных",
     flat_color="#E6E7E8",
     fill_opacity=0.72,
@@ -61,14 +60,14 @@ POPULATION_SCALE = PopulationScale(
         "Нет данных — штриховка, не ноль."
     ),
     stops=(
-        ScaleStop(1, "#E0CAD0", "1–999"),
-        ScaleStop(1000, "#D9AEB9", "1 000–4 999"),
-        ScaleStop(5000, "#D391A2", "5 000–9 999"),
-        ScaleStop(10_000, "#CC748A", "10 000–24 999"),
-        ScaleStop(25_000, "#C65772", "25 000–49 999"),
-        ScaleStop(50_000, "#C03A5B", "50 000–99 999"),
-        ScaleStop(100_000, "#B91E44", "100 000–499 999"),
-        ScaleStop(500_000, "#B3012C", "от 500 000"),
+        ScaleStop(1, "#D2E6B7", "до 1 тыс."),
+        ScaleStop(1000, "#B2D88E", "1–5"),
+        ScaleStop(5000, "#8EC661", "5–10"),
+        ScaleStop(10_000, "#A4AB34", "10–25"),
+        ScaleStop(25_000, "#C18201", "25–50"),
+        ScaleStop(50_000, "#CB5B25", "50–100"),
+        ScaleStop(100_000, "#C92A28", "100–500"),
+        ScaleStop(500_000, "#B3012C", "от 500 тыс."),
     ),
 )
 
@@ -76,4 +75,4 @@ POPULATION_SCALE = PopulationScale(
 def population_style(scale: PopulationScale = POPULATION_SCALE) -> dict[str, object]:
     """Заголовок легенды и общая прозрачность для слоя карты."""
 
-    return {"title": scale.legend_title, "opacity": scale.fill_opacity}
+    return {"title": scale.legend_title, "opacity": scale.fill_opacity, "hatch": scale.unknown_swatch}

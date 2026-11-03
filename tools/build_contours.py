@@ -2,7 +2,8 @@
 
 Приложение этот список субъектов не вшивает: оно читает готовый GeoPackage.
 Источник первой сборки — публичный GeoJSON административных границ России
-(набор click_that_hood, поля name / name_latin). Справочник не утверждён
+(набор click_that_hood, поля name / name_latin). Шесть субъектов, которых в том
+файле нет, дописываются из source/new_subjects.geojson. Справочник не утверждён
 владельцем продукта, поэтому в интерфейсе остаётся пометка.
 """
 
@@ -19,6 +20,7 @@ from shapely.geometry import Polygon
 ROOT = Path(__file__).resolve().parents[1]
 CONTOURS = ROOT / "data" / "contours"
 SOURCE = CONTOURS / "source" / "russia.geojson"
+EXTRA = CONTOURS / "source" / "new_subjects.geojson"
 
 
 def _code(latin: str, name: str) -> str:
@@ -33,6 +35,31 @@ def _code(latin: str, name: str) -> str:
     while "--" in code:
         code = code.replace("--", "-")
     return code or "subject"
+
+
+def _extra_records(taken: set[str]) -> list[dict]:
+    """Шесть субъектов, которых нет в исходном russia.geojson. Округ записан в файле."""
+
+    if not EXTRA.is_file():
+        return []
+    frame = gpd.read_file(EXTRA)
+    records = []
+    for row in frame.itertuples(index=False):
+        code = str(row.code)
+        if code in taken:
+            raise SystemExit(f"код субъекта уже занят: {code}")
+        taken.add(code)
+        records.append(
+            {
+                "kind": "subject",
+                "code": code,
+                "name": row.name,
+                "subject_code": "",
+                "district_code": row.district_code,
+                "geometry": row.geometry,
+            }
+        )
+    return records
 
 
 def build(source: Path = SOURCE) -> Path:
@@ -59,6 +86,7 @@ def build(source: Path = SOURCE) -> Path:
                 "geometry": row.geometry,
             }
         )
+    records.extend(_extra_records(taken={item["code"] for item in records}))
     # Учебный субъект приложения В. Полигон лежит вне России, чтобы не спорить с боевым контуром.
     krai = Polygon([(-10, 40), (-9, 40), (-9, 41), (-10, 41)])
     city = Polygon([(-9.8, 40.2), (-9.4, 40.2), (-9.4, 40.6), (-9.8, 40.6)])

@@ -431,16 +431,16 @@ def test_real_registry_thresholds_hold(real_company_bundle):
     assert counts["company"] >= 2500
     companies = [org for org in loaded.orgs if org.type == "company"]
     on_map = [org for org in companies if org.status == "on_map"]
-    assert len(on_map) == 9244
+    assert len(on_map) == 9203
     assert all(org.lat is not None for org in on_map)
     assert company_map_gap(loaded.orgs) == (
-        "На карте 9244 из 9319. Не на карте 75: "
+        "На карте 9203 из 9319. Не на карте 116: "
         "нет номера дома 0 (с координатами 0, без координат 0), "
         "субъект не сопоставлен 0 (с номером дома 0, без номера дома 0), "
-        "нет координат при известном субъекте и номере дома 0, конфликт контура 75."
+        "нет координат при известном субъекте и номере дома 0, конфликт контура 116."
     )
     unmatched = [org for org in companies if org.lat is not None and not org.subject_code]
-    assert len(unmatched) == 194
+    assert len(unmatched) == 9
     assert all(org.status == "on_map" for org in unmatched)
 
 
@@ -471,7 +471,7 @@ def test_seed_real_registry_publishes_with_sample_once(tmp_path, real_company_bu
     assert len(sample_ids) == 3400
     assert sample_ids <= {org.row_id for org in companies}
     assert "Принято 9319" in note
-    assert "На карте 9244 из 9319. Не на карте 75:" in note
+    assert "На карте 9203 из 9319. Не на карте 116:" in note
     assert "Повтор ОГРН и адреса 0" in note
     view = build_slice(
         orgs,

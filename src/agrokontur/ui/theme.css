@@ -141,6 +141,7 @@ a { color: var(--ak-indigo); }
 .ak-suz { --c: var(--ak-amber); }
 .ak-vuz { --c: var(--ak-lime-marker); }
 .ak-company { --c: var(--ak-indigo); }
+.ak-school { --c: var(--ak-cyan); }
 .ak-ratio { --c: var(--ak-cyan); }
 .ak-track > i { display: block; height: 100%; border-radius: 4px; background: var(--c, var(--ak-cyan)); }
 .ak-card--money { border-top: 3px solid var(--c, var(--ak-indigo)); }

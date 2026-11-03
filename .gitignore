@@ -8,6 +8,7 @@ data/agrokontur.sqlite-*
 data/russia.pmtiles
 data/uploads/
 data/samples/
-data/contours/source/
+data/contours/source/*
+!data/contours/source/new_subjects.geojson
 *~
 \#*\#

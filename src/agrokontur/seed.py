@@ -61,7 +61,7 @@ def seed_fixture(conn: sqlite3.Connection) -> int | None:
 
 
 # Меняется вместе с правилом состава. Старый том с прежним штампом публикует новую версию.
-REGISTRY_LOGIC = "spark-sqlite-coordinates-1"
+REGISTRY_LOGIC = "spark-sqlite-coordinates-subjects-89"
 
 
 def registry_stamp_paths() -> tuple[Path, ...] | None:
@@ -100,9 +100,11 @@ def seed_real_registry(conn: sqlite3.Connection) -> int | None:
 
     from agrokontur.domain.status import company_map_gap
     from agrokontur.ingest.population import sync_population
+    from agrokontur.ingest.schools import sync_schools
     from agrokontur.ingest.spark import EmptyRegistry, sample_path_near
 
     sync_population(conn)
+    sync_schools(conn)
     paths = registry_paths()
     if paths is None:
         return None

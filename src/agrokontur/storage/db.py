@@ -140,6 +140,36 @@ CREATE TABLE IF NOT EXISTS population (
     population INTEGER NOT NULL,
     PRIMARY KEY (oktmo, name, region)
 );
+CREATE TABLE IF NOT EXISTS school (
+    row_id TEXT PRIMARY KEY,
+    reg_number TEXT,
+    row_no TEXT,
+    name TEXT NOT NULL,
+    short_name TEXT,
+    full_name TEXT,
+    address TEXT,
+    address_plain TEXT,
+    region TEXT,
+    subject_code TEXT,
+    subject_name TEXT,
+    leadership TEXT,
+    website TEXT,
+    registered_on TEXT,
+    activity TEXT,
+    ownership TEXT,
+    lat REAL,
+    lon REAL,
+    coord_note TEXT
+);
+CREATE TABLE IF NOT EXISTS school_import (
+    id INTEGER PRIMARY KEY,
+    imported_at TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    accepted INTEGER NOT NULL,
+    rejected INTEGER NOT NULL,
+    without_coordinates INTEGER NOT NULL,
+    note TEXT NOT NULL
+);
 """
 
 
