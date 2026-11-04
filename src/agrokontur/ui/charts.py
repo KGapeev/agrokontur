@@ -8,6 +8,7 @@ from decimal import Decimal
 import plotly.graph_objects as go
 import streamlit as st
 
+from agrokontur.domain.forecast import YearForecast
 from agrokontur.domain.indicators import BY_CODE, SNAPSHOT_YEAR, hidden_by_flags, series
 from agrokontur.domain.models import MoneyCell, Org
 from agrokontur.domain.money import format_millions
@@ -275,6 +276,75 @@ def yearly_chart_figures(
             unit = f"{unit}, медиана"
         figures.append((_title(code), unit, _figure(code, packed[code])))
     return figures
+
+
+def forecast_figure(path: YearForecast, *, money: bool) -> go.Figure:
+    """Факт сплошной линией, прогноз пунктиром. Полоса — разброс вошедших методов."""
+
+    def scale(value: float | None) -> float | None:
+        if value is None:
+            return None
+        return value / 1_000_000 if money else value
+
+    observed_x = [str(year) for year, value in zip(path.years, path.actual, strict=True) if value is not None]
+    observed_y = [scale(value) for value in path.actual if value is not None]
+    future = [
+        (year, point, low, high)
+        for year, point, low, high in zip(path.years, path.point, path.low, path.high, strict=True)
+        if point is not None
+    ]
+    figure = go.Figure()
+    figure.add_trace(
+        go.Scatter(
+            x=observed_x,
+            y=observed_y,
+            mode="lines+markers",
+            name="факт",
+            line={"color": _CYAN_LINE, "width": 2},
+            marker={"size": 7, "color": _CYAN_LINE},
+        )
+    )
+    if future and observed_y:
+        anchor_year = observed_x[-1]
+        anchor = observed_y[-1]
+        forecast_x = [anchor_year] + [str(year) for year, _point, _low, _high in future]
+        forecast_y = [anchor] + [scale(point) for _year, point, _low, _high in future]
+        lows = [anchor] + [scale(low) for _year, _point, low, _high in future]
+        highs = [anchor] + [scale(high) for _year, _point, _low, high in future]
+        if any(high is not None and low is not None and high > low for low, high in zip(lows, highs, strict=True)):
+            figure.add_trace(
+                go.Scatter(
+                    x=forecast_x + forecast_x[::-1],
+                    y=highs + lows[::-1],
+                    fill="toself",
+                    fillcolor="rgba(88, 88, 248, 0.35)",
+                    line={"width": 0},
+                    hoverinfo="skip",
+                    name="разброс методов",
+                )
+            )
+        figure.add_trace(
+            go.Scatter(
+                x=forecast_x,
+                y=forecast_y,
+                mode="lines+markers",
+                name="прогноз",
+                line={"color": _INDIGO, "width": 2, "dash": "dash"},
+                marker={"size": 7, "color": _INDIGO},
+            )
+        )
+    figure.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"family": "Manrope, sans-serif", "color": _INK, "size": 13},
+        margin={"l": 48, "r": 16, "t": 8, "b": 32},
+        height=280,
+        legend={"orientation": "h", "y": -0.2},
+        hoverlabel={"bgcolor": _INK, "font": {"color": "#FFFFFF", "family": "Manrope, sans-serif", "size": 13}},
+        xaxis={"type": "category", "showgrid": False, "title": ""},
+        yaxis={"gridcolor": _GRID, "zeroline": True, "zerolinecolor": _INK},
+    )
+    return figure
 
 
 def render_yearly_charts(
