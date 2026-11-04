@@ -23,6 +23,16 @@ from agrokontur.auth.service import (
     set_password,
 )
 from agrokontur.config import basemap_mode, data_dir, db_path, tile_port
+from agrokontur.domain.forecast import forecast_annual
+from agrokontur.domain.analysis import (
+    describe_filters,
+    filters_are_plain,
+    format_density,
+    format_km2,
+    format_people,
+    selected_indicators,
+    territory_facts,
+)
 from agrokontur.domain.metrics import top_companies
 from agrokontur.domain.populations import populations, subject_heading
 from agrokontur.domain.status import marker_label
@@ -62,7 +72,8 @@ from agrokontur.ingest.reader import LoadOptions, read_frame, read_table, save_u
 from agrokontur.journal.log import list_events, upload_rejection_result, write_event
 from agrokontur.storage.db import current_version, load_orgs, save_rows, version_stamp
 from agrokontur.ui.cache import cached_attr_index, cached_company_columns
-from agrokontur.ui.charts import render_yearly_charts
+from agrokontur.domain.indicators import series
+from agrokontur.ui.charts import chart_years, forecast_figure, render_yearly_charts
 from agrokontur.ui.map_component import agrokontur_map
 from agrokontur.ui.state import DEFAULTS, apply_marker
 from agrokontur.ui.view import (
@@ -449,15 +460,19 @@ def _shell(conn: sqlite3.Connection, user) -> None:
         meta = conn.execute("SELECT * FROM version WHERE id=?", (st.session_state.version_id,)).fetchone()
     _topbar(meta, user, True, conn)
     _version_banner(conn)
-    page = "Карта"
+    choices = ["Карта", "Анализ"]
     if user.role in VERSION_ROLES:
-        page = st.radio("Раздел", ["Карта", "Версия"], horizontal=True, key="section")
+        choices.append("Версия")
+    page = st.radio("Раздел", choices, horizontal=True, key="section")
     if page == "Версия":
         _version_page(conn, user)
         return
     if meta is None:
         st.subheader("Версия не опубликована")
         st.write("На карте нет точек: рабочая версия ещё не опубликована.")
+        return
+    if page == "Анализ":
+        _analysis_page(conn, user, meta)
         return
     _map_page(conn, user, meta)
 
@@ -753,23 +768,6 @@ def _filter_widgets(base, financials, meta):
         if st.session_state.branch not in {"все", "головная", "филиал"}:
             st.session_state.branch = "все"
         st.radio("Головная или филиал", ["все", "головная", "филиал"], key="branch", horizontal=True)
-    values = {
-        "type_suz": st.session_state[_layer_key("type_suz")],
-        "type_vuz": st.session_state[_layer_key("type_vuz")],
-        "type_company": st.session_state[_layer_key("type_company")],
-        "type_school": bool(st.session_state.get(_layer_key("type_school"), False)),
-        "search": st.session_state.search,
-        "hide_others": st.session_state[_layer_key("hide_others")],
-        "kinds": st.session_state.kinds,
-        "founders": st.session_state.founders,
-        "ownerships": st.session_state.ownerships,
-        "org_statuses": st.session_state.org_statuses,
-        "branch": st.session_state.branch,
-        "profit_only_negative": st.session_state.profit_negative,
-        "profit_filled": st.session_state.profit_filled,
-    }
-    error = ""
-    year = None
     money_on = bool(meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"])
     if money_on:
         years = sorted({cell.year for cell in financials if cell.year})
@@ -777,9 +775,6 @@ def _filter_widgets(base, financials, meta):
         if st.session_state.year_choice not in choices:
             st.session_state.year_choice = "последний год"
         st.segmented_control("Год показателя", choices, key="year_choice", width="stretch")
-        chosen = st.session_state.get("year_choice") or "последний год"
-        if chosen != "последний год":
-            year = int(chosen)
     else:
         st.caption("Год показателя скрыт: в версии выключены выручка, прибыль и численность.")
     if money_on:
@@ -795,6 +790,42 @@ def _filter_widgets(base, financials, meta):
             if meta["show_headcount"]:
                 st.text_input("Численность от", key="head_min")
                 st.text_input("Численность до", key="head_max")
+    return _filters_from_session(meta, financials)
+
+
+def _filters_from_session(meta, financials):
+    """Те же границы, что у виджетов карты. Страница «Анализ» виджеты не рисует заново."""
+
+    epoch = int(st.session_state.get("layer_epoch") or 0)
+
+    def flag(name: str, default: bool) -> bool:
+        return bool(st.session_state.get(f"{name}-{epoch}", default))
+
+    values = {
+        "type_suz": flag("type_suz", True),
+        "type_vuz": flag("type_vuz", True),
+        "type_company": flag("type_company", True),
+        "type_school": flag("type_school", True),
+        "search": st.session_state.get("search", ""),
+        "hide_others": flag("hide_others", False),
+        "kinds": st.session_state.get("kinds") or [],
+        "founders": st.session_state.get("founders") or [],
+        "ownerships": st.session_state.get("ownerships") or [],
+        "org_statuses": st.session_state.get("org_statuses") or [],
+        "branch": st.session_state.get("branch") or "все",
+        "profit_only_negative": bool(st.session_state.get("profit_negative")),
+        "profit_filled": bool(st.session_state.get("profit_filled")),
+    }
+    error = ""
+    year = None
+    money_on = bool(meta["show_revenue"] or meta["show_profit"] or meta["show_headcount"])
+    choice = st.session_state.get("year_choice") or "последний год"
+    if money_on and choice != "последний год":
+        try:
+            year = int(choice)
+        except ValueError:
+            error = "Год показателя не разобрали."
+    if money_on:
         parsed = {}
         for source, target, as_millions in (
             ("rev_min", "revenue_min", True),
@@ -812,6 +843,144 @@ def _filter_widgets(base, financials, meta):
                 error = "Границу показателя не разобрали. Пустое поле значит «без границы»."
         values.update(parsed)
     return filters_from(values, year), error
+
+
+def _analysis_page(conn, user, meta) -> None:
+    """Отдельный раздел: фильтры текущего среза и числа выбранной территории."""
+
+    del user
+    book = _book()
+    if book is None:
+        st.error("Справочник контуров не собран.")
+        return
+    orgs, financials = load_orgs(conn, int(meta["id"]))
+    school_orgs, _school_cards = load_school_bundle(conn)
+    population_rows = load_population(conn)
+    district_code, subject_code, settlement_code, municipal_code = _territory_widgets(book)
+    selection, geoms, fit_token, title, note = resolve_territory(
+        book, district_code, subject_code, settlement_code, municipal_code
+    )
+    lo, hi = _population_range(bool(population_rows))
+    filters, filter_error = _filters_from_session(meta, financials)
+    working = list(orgs)
+    if school_orgs and "school" in filters.types_on:
+        working.extend(school_orgs)
+    cut = _population_cut(book, selection, working, population_rows, lo, hi)
+    view = build_slice(
+        working,
+        financials,
+        selection,
+        filters,
+        geoms=geoms,
+        fit_token=fit_token,
+        territory_name=title,
+        contour_note=note,
+        show_revenue=bool(meta["show_revenue"]),
+        show_profit=bool(meta["show_profit"]),
+        show_headcount=bool(meta["show_headcount"]),
+    )
+    if cut.active:
+        focus_population(view, {org.row_id for org in cut.orgs}, financials)
+    facts = territory_facts(book, selection, geoms, population_rows)
+    st.subheader("Анализ")
+    st.markdown(f"**{html.escape(title)}**")
+    if note:
+        st.caption(note)
+    st.markdown("**Фильтры среза**")
+    st.caption("Это те же фильтры, что на странице «Карта». Территорию можно сменить здесь.")
+    if filters_are_plain(filters):
+        st.write("Дополнительных фильтров нет.")
+    if filter_error:
+        st.error(filter_error)
+    for line in describe_filters(filters):
+        st.write(line)
+    header = view.header
+    schools = sum(1 for org in view.pops.registry if org.type == "school")
+    st.write(
+        f"В срезе: СУЗ {header.suz_registry}, вузы {header.vuz_registry}, "
+        f"школы {schools}, компании {header.company_registry}."
+    )
+    if cut.active:
+        st.caption(cut.caption)
+    st.markdown("**Территория**")
+    density_note = facts.residents_note or "чел. на км² по контуру выбранной территории"
+    cards = [
+        _card("Площадь", html.escape(format_km2(facts.area_km2)), "контур выбранной территории", "ratio"),
+        _card("Население", html.escape(format_people(facts.residents)), html.escape(facts.residents_note or "Росстат, муниципальные образования"), "ratio"),
+        _card("Плотность населения", html.escape(format_density(facts.density)), html.escape(density_note), "ratio"),
+    ]
+    st.markdown('<div class="ak-grid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+    st.markdown("**Показатели среза**")
+    indicator_cards = [
+        _card(title, html.escape(value), html.escape(note), "ratio")
+        for title, value, note in selected_indicators(
+            suz=header.suz_registry,
+            vuz=header.vuz_registry,
+            companies=header.company_registry,
+            area_km2=facts.area_km2,
+            residents=facts.residents,
+            revenue=header.revenue.total,
+            profit=header.profit.total,
+            headcount=header.headcount.total,
+            revenue_hidden=not header.show_revenue,
+            profit_hidden=not header.show_profit,
+            headcount_hidden=not header.show_headcount,
+        )
+    ]
+    st.markdown('<div class="ak-grid">' + "".join(indicator_cards) + "</div>", unsafe_allow_html=True)
+    _forecasts(view, financials, facts)
+
+
+def _forecasts(view, financials, facts) -> None:
+    """Три годовых ряда компаний и население. Прогноз только там, где ряд это позволяет."""
+
+    st.markdown("**Прогноз**")
+    st.caption(
+        "Считается по инструкции: на каждый год вперёд метод входит, только если на том же горизонте "
+        "обошёл наивный повтор последнего значения. Веса равные. Полоса — разброс этих методов, "
+        "не вероятностный веер."
+    )
+    header = view.header
+    confirmed = {org.inn for org in view.pops.registry if org.revenue_sign_confirmed and org.inn}
+    rows = []
+    if header.show_revenue:
+        rows.append(("Выручка", "revenue", True))
+    if header.show_profit:
+        rows.append(("Прибыль", "profit", True))
+    if header.show_headcount:
+        rows.append(("Численность сотрудников", "headcount", False))
+    if not rows:
+        st.write("Выручка, прибыль и численность в этой версии скрыты.")
+    for title, code, money in rows:
+        _one_forecast(title, view.pops.registry, financials, code, confirmed, money)
+    if facts.residents is None:
+        population = forecast_annual([], [])
+    else:
+        population = forecast_annual([2024], [float(facts.residents)])
+    st.markdown("**Население**")
+    st.caption(_forecast_caption(population))
+    if population.role != "unavailable":
+        st.plotly_chart(forecast_figure(population, money=False), width="stretch", config={"displayModeBar": False})
+
+
+def _one_forecast(title, orgs, financials, code, confirmed, money: bool) -> None:
+    years = chart_years(orgs, financials)
+    if not years:
+        path = forecast_annual([], [])
+    else:
+        points = series(orgs, financials, code, years, confirmed or None)
+        values = [None if point.total is None else float(point.total) for point in points]
+        path = forecast_annual(years, values)
+    st.markdown(f"**{html.escape(title)}**")
+    st.caption(_forecast_caption(path))
+    if path.actual and any(item is not None for item in path.actual):
+        st.plotly_chart(forecast_figure(path, money=money), width="stretch", config={"displayModeBar": False})
+
+
+def _forecast_caption(path) -> str:
+    if path.role == "unavailable":
+        return path.note
+    return f"{path.method}. {path.note}"
 
 
 def _draw_map(view) -> None:
