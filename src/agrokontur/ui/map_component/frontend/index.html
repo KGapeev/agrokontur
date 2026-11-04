@@ -25,7 +25,7 @@
     .school {
       background: #237F99;
       clip-path: polygon(50% 0, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
-      box-shadow: 0 0 0 2px #ffffff;
+      box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #4D5759;
     }
     .copy { opacity: 0.8; }
     .maplibregl-ctrl-attrib { font-size: 11px !important; }
@@ -47,7 +47,8 @@
     const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "" };
     const KINDS = ["suz", "vuz", "company", "school"];
     const KIND_COLOR = { suz: "#FCBC48", vuz: "#9CD83C", company: "#5858F8", school: "#237F99" };
-    const KIND_STROKE = { suz: "#4D5759", vuz: "#4D5759", company: "#4D5759", school: "#4D5759" };
+    const KIND_STROKE = { suz: "#4D5759", vuz: "#4D5759", company: "#4D5759", school: "#ffffff" };
+    const KIND_STROKE_WIDTH = { suz: 2, vuz: 2, company: 2, school: 3 };
     const KIND_TEXT = { suz: "#4D5759", vuz: "#4D5759", company: "#ffffff", school: "#ffffff" };
     const empty = { type: "FeatureCollection", features: [] };
     const blankStyle = {
@@ -153,7 +154,7 @@
             "circle-color": KIND_COLOR[kind],
             "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 26],
             "circle-stroke-color": KIND_STROKE[kind],
-            "circle-stroke-width": 2
+            "circle-stroke-width": KIND_STROKE_WIDTH[kind]
           }
         });
         map.addLayer({

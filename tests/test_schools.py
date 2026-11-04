@@ -6,11 +6,14 @@ from pathlib import Path
 import pandas as pd
 
 from agrokontur.domain.schools import card_lines
+from agrokontur.domain.status import marker_label
 from agrokontur.ingest.schools import (
     import_schools,
     load_school_bundle,
     parse_school_coordinate,
     school_candidates,
+    school_import_warning,
+    schools_source_missing,
     sync_schools,
 )
 from agrokontur.storage.db import connect, init_db
@@ -172,3 +175,94 @@ def test_header_spaces_and_case_still_map(tmp_path):
     orgs, _cards = load_school_bundle(conn)
     assert orgs[0].subject_name == "Республика Крым"
     assert orgs[0].lat is not None and orgs[0].lat < 50
+
+
+def test_unquoted_coordinates_are_rejected_and_previous_schools_stay(tmp_path):
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    import_schools(conn, FIXTURE)
+    assert len(load_school_bundle(conn)[0]) == 5
+    shifted = tmp_path / "schools_shifted.csv"
+    shifted.write_text(
+        "Наименование,Координаты,Регион\n"
+        "Вымышленная школа А,55.75, 37.61,Москва\n"
+        "Вымышленная школа Б,55.76, 37.62,Москва\n",
+        encoding="utf-8",
+    )
+    report = import_schools(conn, shifted)
+    assert report.accepted == 0
+    assert "число полей" in report.text
+    names = {org.name for org in load_school_bundle(conn)[0]}
+    assert names
+    assert "55.75" not in names
+    assert "Вымышленная школа А" not in names
+    mixed = tmp_path / "schools_mixed.csv"
+    mixed.write_text(
+        "Наименование,Координаты,Регион\n"
+        '"Вымышленная школа А","55.75, 37.61",Москва\n'
+        "Вымышленная школа Б,55.76, 37.62,Москва\n",
+        encoding="utf-8",
+    )
+    report = import_schools(conn, mixed)
+    assert report.accepted == 1
+    assert report.rejected == 1
+    assert "число полей" in report.text
+    kept = load_school_bundle(conn)[0]
+    assert [org.name for org in kept] == ["Вымышленная школа А"]
+    assert kept[0].lat is not None
+
+
+def test_rejected_file_is_logged_once_and_rename_keeps_the_layer(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    monkeypatch.setattr("agrokontur.ingest.schools.raw_dir", lambda: raw)
+    source = raw / "schools.csv"
+    source.write_bytes(FIXTURE.read_bytes())
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    assert sync_schools(conn, raw) is not None
+    source.write_text(
+        "Наименование,Координаты,Регион\nВымышленная школа А,55.75, 37.61,Москва\n",
+        encoding="utf-8",
+    )
+    refused = sync_schools(conn, raw)
+    assert refused is not None and refused.accepted == 0
+    assert "число полей" in school_import_warning(conn)
+    logged = conn.execute("SELECT COUNT(*) FROM school_import").fetchone()[0]
+    assert sync_schools(conn, raw) is None
+    assert conn.execute("SELECT COUNT(*) FROM school_import").fetchone()[0] == logged
+    assert len(load_school_bundle(conn)[0]) == 5
+    source.write_bytes(FIXTURE.read_bytes())
+    assert sync_schools(conn, raw) is not None
+    source.rename(raw / "schools_2026.csv")
+    assert schools_source_missing(conn) is False
+    assert len(load_school_bundle(conn)[0]) == 5
+
+
+def test_outside_russia_has_its_own_status_and_missing_contour_keeps_the_point(tmp_path, monkeypatch):
+    path = tmp_path / "schools.csv"
+    path.write_text(
+        "Наименование;Координаты;Регион\nВымышленная школа вне;52.23, 21.01;Москва\n",
+        encoding="utf-8",
+    )
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    report = import_schools(conn, path)
+    assert report.without_coordinates == 1
+    org = load_school_bundle(conn)[0][0]
+    assert org.lat is None
+    assert org.precision == "вне границ РФ"
+    assert marker_label(org) == "вне границ РФ"
+
+    import warnings
+
+    import agrokontur.ingest.schools as schools
+
+    schools._contour_warned = False
+    monkeypatch.setattr("agrokontur.config.gpkg_path", lambda: tmp_path / "missing.gpkg")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        parsed = parse_school_coordinate("55.75, 37.61")
+    assert parsed.note == "unchecked"
+    assert parsed.lat == 55.75 and parsed.lon == 37.61
+    assert any("контур РФ не прочитан" in str(item.message) for item in caught)

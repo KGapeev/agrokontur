@@ -1,6 +1,9 @@
 """89 субъектов, шесть новых — в Южном федеральном округе."""
 
+import json
 from pathlib import Path
+
+from shapely.geometry import shape
 
 from agrokontur.domain.territory import covers_point
 from agrokontur.geo.contours import catalog
@@ -65,6 +68,8 @@ def test_addresses_of_the_new_subjects_do_not_steal_neighbours():
         "Донецкая обл., г. Макеевка, ул. Ленина, д. 1": "Донецкая Народная Республика",
         "Луганская обл., г. Алчевск, ул. Ленина, д. 1": "Луганская Народная Республика",
         "Республика Крым, г. Севастополь, ул. Ленина, д. 1": "Севастополь",
+        "Московская обл., пос. Севастополь": "Московская область",
+        "Красноярский край, Курагинский р-н, д. Севастополь": "Красноярский край",
     }
     for address, name in cases.items():
         found = resolve_subject(address, book)
@@ -84,3 +89,16 @@ def test_crimea_municipalities_are_linked_and_take_population():
     assert len(matched) >= 15
     assert book.municipalities_of("sevastopol") == []
     assert covers_point(44.95, 34.10, crimea.geom)
+
+
+def test_new_subject_names_are_russian_and_slivers_are_gone():
+    data = json.loads((ROOT / "data" / "contours" / "source" / "new_subjects.geojson").read_text(encoding="utf-8"))
+    geoms = []
+    for feature in data["features"]:
+        props = feature["properties"]
+        assert props["osm_name"] == props["name"]
+        assert not any(char in props["osm_name"] for char in "іїєґІЇЄҐ")
+        geoms.append(shape(feature["geometry"]))
+    for index, left in enumerate(geoms):
+        for right in geoms[index + 1 :]:
+            assert left.intersection(right).area == 0

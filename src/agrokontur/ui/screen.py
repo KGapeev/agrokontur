@@ -47,7 +47,7 @@ from agrokontur.geo.population_filter import (
 )
 from agrokontur.geo.population_scale import POPULATION_SCALE, population_style
 from agrokontur.ingest.population import load_population
-from agrokontur.ingest.schools import load_school_bundle, school_count
+from agrokontur.ingest.schools import load_school_bundle, school_count, school_import_warning
 from agrokontur.ingest.place import attach_contours, refresh_status
 from agrokontur.ingest.publish import (
     PublishError,
@@ -170,7 +170,17 @@ def _checkbox(label: str, name: str, default: bool) -> None:
 def _status_text(org) -> str:
     if org.status == "on_map":
         return "На карте"
+    if org.type == "school" and org.precision == "вне границ РФ":
+        return "вне границ РФ"
     return f"метки нет: {marker_label(org)}"
+
+
+def slider_value_argument(stored) -> tuple[str, str] | None:
+    """Пара уже лежит в состоянии — ползунку не передаём value, иначе Streamlit предупреждает о двойной установке."""
+
+    if _pair(stored) is None:
+        return ("0", "и выше")
+    return None
 
 
 def _clamp(key: str, options: list[str]) -> None:
@@ -270,8 +280,17 @@ def _login(conn: sqlite3.Connection) -> None:
         st.caption("Учётных записей ещё нет. Их создают переменные AGRO_BOOTSTRAP_LOGIN и AGRO_BOOTSTRAP_PASSWORD.")
 
 
+def _school_refusal(conn: sqlite3.Connection, user) -> None:
+    if user.role not in {"steward", "product_owner", "access_admin"}:
+        return
+    note = school_import_warning(conn)
+    if note:
+        st.warning(note)
+
+
 def _admin(conn: sqlite3.Connection, user) -> None:
     _topbar(None, user, False, conn)
+    _school_refusal(conn, user)
     st.subheader("Учётные записи")
     st.caption("Администратор доступа карту и реестр не открывает.")
     rows = list_users(conn)
@@ -476,6 +495,7 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     if note:
         st.caption(note)
     school_orgs, school_cards = load_school_bundle(conn)
+    _school_refusal(conn, user)
     population_rows = load_population(conn)
     left, right = st.columns([1, 2.3], gap="medium")
     with left:
@@ -614,14 +634,19 @@ def _population_range(has_rows: bool) -> tuple[int, int | None]:
     # остаётся от прежнего одиночного ползунка — его убираем до создания виджета.
     if _pair(st.session_state.get("pop_range")) is None and "pop_range" in st.session_state:
         del st.session_state["pop_range"]
-    st.select_slider(
-        "Население, от и до",
-        options=list(EDGE_LABELS),
-        value=("0", "и выше"),
-        key="pop_range",
-        on_change=_sync_pop_from_slider,
-        help="Правая граница не входит в диапазон. Отметка «50 тыс.» значит «до 50 тыс.».",
-    )
+    if "pop_bands" in st.session_state:
+        valid_bands = {band.label for band in BANDS}
+        st.session_state.pop_bands = [item for item in st.session_state.pop_bands if item in valid_bands]
+    slider_args = {
+        "options": list(EDGE_LABELS),
+        "key": "pop_range",
+        "on_change": _sync_pop_from_slider,
+        "help": "Правая граница не входит в диапазон. Отметка «50 тыс.» значит «до 50 тыс.». Ноль жителей — класс «0 — не живут», «до 1 тыс.» начинается с 1.",
+    }
+    default_range = slider_value_argument(st.session_state.get("pop_range"))
+    if default_range is not None:
+        slider_args["value"] = default_range
+    st.select_slider("Население, от и до", **slider_args)
     band_args = {
         "key": "pop_bands",
         "on_change": _sync_pop_from_bands,

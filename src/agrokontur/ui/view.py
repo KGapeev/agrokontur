@@ -279,6 +279,7 @@ HIDDEN_ORG_FIELDS = frozenset(
         "subject_code",
         "municipal_code",
         "in_sample",
+        "reg_number",
     }
 )
 

@@ -30,20 +30,23 @@ def _base() -> tuple[Image.Image, ImageDraw.ImageDraw]:
 
 
 def _school_marker() -> None:
-    """Шестиугольник с белым ореолом. Буква «Ш» не совпадает с С, В и К."""
+    """Шестиугольник #237F99 (--ak-cyan-700) и белая «Ш».
+
+    Графитовая линия по самому циану почти не видна. Белое кольцо лежит между
+    шестиугольником и тонкой внешней линией, поэтому ореол есть и без слоя «Население».
+    """
 
     import math
 
     image, draw = _base()
-    draw.ellipse((1, 1, 62, 62), fill="#FFFFFF")
-    radius = 20
+    draw.ellipse((2, 2, 61, 61), fill="#FFFFFF", outline=GRAPHITE, width=3)
+    radius = 18
     points = []
     for step in range(6):
         angle = math.radians(-90 + step * 60)
         points.append((32 + radius * math.cos(angle), 32 + radius * math.sin(angle)))
-    draw.polygon(points, fill="#237F99", outline=GRAPHITE)
-    draw.line(points + [points[0]], fill=GRAPHITE, width=4)
-    _letter(draw, 64, "Ш", "#FFFFFF", ImageFont.truetype(FONT, 20))
+    draw.polygon(points, fill="#237F99")
+    _letter(draw, 64, "Ш", "#FFFFFF", ImageFont.truetype(FONT, 18))
     image.save(MARKERS / "school.png")
 
 

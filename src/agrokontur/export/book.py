@@ -102,16 +102,30 @@ def _school_sheet(sheet, rows: list[Org]) -> None:
     sheet.title = "Школы"
     _header_row(
         sheet,
-        ["Наименование", "Краткое наименование", "Субъект", "Адрес", "Сайт", "Вид деятельности", "Форма собственности", "Статус метки"],
+        [
+            "Наименование",
+            "Регистрационный номер",
+            "Краткое наименование",
+            "Субъект",
+            "Адрес",
+            "Координаты",
+            "Сайт",
+            "Вид деятельности",
+            "Форма собственности",
+            "Статус метки",
+        ],
     )
     for org in rows:
+        coordinates = "" if org.lat is None or org.lon is None else f"{org.lat:.6f}, {org.lon:.6f}"
         _append(
             sheet,
             [
                 org.name,
+                org.reg_number,
                 org.short_name,
                 org.subject_name,
                 org.address,
+                coordinates,
                 org.website,
                 org.kind,
                 org.ownership,

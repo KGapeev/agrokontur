@@ -19,7 +19,16 @@ from agrokontur.geo.population_filter import (
     values_of,
 )
 from agrokontur.geo.population_scale import POPULATION_SCALE
+from agrokontur.ui.screen import slider_value_argument
 from agrokontur.ui.view import build_slice, focus_population, territory_table_rows
+
+
+def test_population_slider_skips_value_when_the_pair_is_already_stored():
+    assert slider_value_argument(("0", "и выше")) is None
+    assert slider_value_argument(("1 чел.", "50 тыс.")) is None
+    assert slider_value_argument(None) == ("0", "и выше")
+    assert slider_value_argument("50 тыс.") == ("0", "и выше")
+
 
 PALETTE = {
     1: "#D2E6B7",
@@ -74,20 +83,32 @@ def _world():
 
 def test_slider_and_classes_stay_on_one_range():
     assert values_of("0", "50 тыс.") == (0, 50_000)
-    assert bands_covering(0, 50_000) == ["до 1 тыс.", "1–5", "5–10", "10–25", "25–50"]
+    assert bands_covering(0, 50_000) == [
+        "0 — не живут",
+        "до 1 тыс.",
+        "1–5 тыс.",
+        "5–10 тыс.",
+        "10–25 тыс.",
+        "25–50 тыс.",
+    ]
     assert edge_pair(0, 50_000) == ("0", "50 тыс.")
-    assert span_of(["до 1 тыс.", "25–50"]) == (0, 50_000)
-    assert bands_covering(*span_of(["до 1 тыс.", "25–50"])) == bands_covering(0, 50_000)
+    assert span_of(["до 1 тыс.", "25–50 тыс."]) == (1, 50_000)
+    assert bands_covering(*span_of(["до 1 тыс.", "25–50 тыс."])) == bands_covering(1, 50_000)
+    assert span_of(["0 — не живут"]) == (0, 1)
+    assert "0 — не живут" not in bands_covering(1, 1_000)
     assert filter_active(0, None) is False
     assert filter_active(0, 50_000) is True
+    assert POPULATION_SCALE.zero_label in {band.label for band in BANDS}
+    assert {stop.label for stop in POPULATION_SCALE.stops} <= {band.label for band in BANDS}
     assert [band.label for band in BANDS] == [
+        "0 — не живут",
         "до 1 тыс.",
-        "1–5",
-        "5–10",
-        "10–25",
-        "25–50",
-        "50–100",
-        "100–500",
+        "1–5 тыс.",
+        "5–10 тыс.",
+        "10–25 тыс.",
+        "25–50 тыс.",
+        "50–100 тыс.",
+        "100–500 тыс.",
         "от 500 тыс.",
     ]
 
@@ -206,6 +227,7 @@ def test_school_is_outside_education_filters_and_the_map_share():
 def test_workbook_has_a_schools_sheet_and_a_schools_column():
     school = _org("school-1", "school", 0.2, 0.2)
     school.kind = "Общее образование"
+    school.reg_number = "ВЫМ-9"
     company = _org("co-1", "company", 0.4, 0.4)
     selection = Selection(subject_codes={"s"})
     pops = populations([school, company], selection, Filters(types_on={"company", "school"}))
@@ -217,6 +239,13 @@ def test_workbook_has_a_schools_sheet_and_a_schools_column():
     book = load_workbook(BytesIO(payload))
     assert "Школы" in book.sheetnames
     assert book["Школы"]["A2"].value == "school-1"
+    school_titles = [cell.value for cell in book["Школы"][1]]
+    assert "Регистрационный номер" in school_titles
+    assert "Координаты" in school_titles
+    reg_at = school_titles.index("Регистрационный номер") + 1
+    coord_at = school_titles.index("Координаты") + 1
+    assert book["Школы"].cell(2, reg_at).value == "ВЫМ-9"
+    assert book["Школы"].cell(2, coord_at).value == "0.200000, 0.200000"
     titles = [cell.value for cell in book["Территории"][1]]
     assert "Школы в реестре" in titles
     assert "Школы на карте" in titles

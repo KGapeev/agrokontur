@@ -31,6 +31,7 @@ class Org:
     segment: str = ""
     okved: str = ""
     ogrn: str = ""
+    reg_number: str = ""
     accepted_without_inn: bool = False
     revenue_sign_confirmed: bool = False
     lat: float | None = None

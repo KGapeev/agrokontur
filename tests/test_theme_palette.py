@@ -106,6 +106,18 @@ def test_no_dark_scheme():
         assert "color-scheme: dark" not in text
 
 
+def test_school_marker_keeps_hexagon_letter_and_a_white_halo():
+    from PIL import Image
+
+    image = Image.open(UI / "assets" / "markers" / "school.png").convert("RGBA")
+    assert image.getpixel((32, 32))[:3] == (0x23, 0x7F, 0x99)
+    assert image.getpixel((32, 6))[:3] == (255, 255, 255)
+    page = (UI / "map_component" / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'school: "#ffffff"' in page
+    assert "KIND_STROKE_WIDTH" in page
+    assert "--ak-cyan-700: #237F99" in (UI / "theme.css").read_text(encoding="utf-8")
+
+
 def test_marker_colors_unchanged():
     from PIL import Image
 

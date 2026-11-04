@@ -23,20 +23,23 @@ class PopulationBand:
     hi: int | None
 
 
-# Те же пороги, что у POPULATION_SCALE. Ноль входит в «до 1 тыс.».
+# Те же пороги, что у легенды. Ноль — отдельный класс, «до 1 тыс.» начинается с одного жителя.
+# Подписи совпадают с легендой: «1–5 тыс.», не короткое «1–5».
 BANDS: tuple[PopulationBand, ...] = (
-    PopulationBand("до 1 тыс.", 0, 1_000),
-    PopulationBand("1–5", 1_000, 5_000),
-    PopulationBand("5–10", 5_000, 10_000),
-    PopulationBand("10–25", 10_000, 25_000),
-    PopulationBand("25–50", 25_000, 50_000),
-    PopulationBand("50–100", 50_000, 100_000),
-    PopulationBand("100–500", 100_000, 500_000),
+    PopulationBand("0 — не живут", 0, 1),
+    PopulationBand("до 1 тыс.", 1, 1_000),
+    PopulationBand("1–5 тыс.", 1_000, 5_000),
+    PopulationBand("5–10 тыс.", 5_000, 10_000),
+    PopulationBand("10–25 тыс.", 10_000, 25_000),
+    PopulationBand("25–50 тыс.", 25_000, 50_000),
+    PopulationBand("50–100 тыс.", 50_000, 100_000),
+    PopulationBand("100–500 тыс.", 100_000, 500_000),
     PopulationBand("от 500 тыс.", 500_000, None),
 )
 
 EDGE_LABELS: tuple[str, ...] = (
     "0",
+    "1 чел.",
     "1 тыс.",
     "5 тыс.",
     "10 тыс.",
@@ -46,7 +49,7 @@ EDGE_LABELS: tuple[str, ...] = (
     "500 тыс.",
     "и выше",
 )
-EDGE_VALUES: tuple[int | None, ...] = (0, 1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 500_000, None)
+EDGE_VALUES: tuple[int | None, ...] = (0, 1, 1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 500_000, None)
 
 
 def values_of(left: str, right: str) -> tuple[int, int | None]:
