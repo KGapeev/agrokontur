@@ -75,6 +75,12 @@
       document.getElementById("basemap").style.display = "block";
     }
 
+    function schoolCountFont(map) {
+      const glyphs = String((map.getStyle() && map.getStyle().glyphs) || "");
+      if (glyphs.indexOf("openfreemap.org") !== -1) return ["Noto Sans Bold"];
+      return ["Noto Sans Regular"];
+    }
+
     function addImages(spec) {
       const jobs = Object.keys(spec.icons || {}).map((name) => new Promise((resolve) => {
         const image = new Image();
@@ -145,50 +151,53 @@
           clusterMaxZoom: 10,
           clusterRadius: 48
         });
-        const clusterRadius = ["step", ["get", "point_count"], 16, 10, 20, 50, 26];
         if (kind === "school") {
           map.addLayer({
-            id: "clusters-school-edge",
+            id: "school-cluster-ring",
             type: "circle",
             source: kind,
             filter: ["has", "point_count"],
             paint: {
-              "circle-color": "#4D5759",
-              "circle-radius": ["+", clusterRadius, 3]
+              "circle-color": "#FFFFFF",
+              "circle-radius": ["step", ["get", "point_count"], 19, 10, 23, 50, 29],
+              "circle-stroke-color": "#4D5759",
+              "circle-stroke-width": 1
             }
           });
           map.addLayer({
-            id: "clusters-school-halo",
+            id: "school-cluster",
             type: "circle",
             source: kind,
             filter: ["has", "point_count"],
             paint: {
-              "circle-color": "#ffffff",
-              "circle-radius": ["+", clusterRadius, 2]
+              "circle-color": "#237F99",
+              "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 26],
+              "circle-stroke-width": 0
+            }
+          });
+        } else {
+          map.addLayer({
+            id: "clusters-" + kind,
+            type: "circle",
+            source: kind,
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-color": KIND_COLOR[kind],
+              "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 26],
+              "circle-stroke-color": KIND_STROKE[kind],
+              "circle-stroke-width": KIND_STROKE_WIDTH[kind]
             }
           });
         }
         map.addLayer({
-          id: "clusters-" + kind,
-          type: "circle",
-          source: kind,
-          filter: ["has", "point_count"],
-          paint: {
-            "circle-color": KIND_COLOR[kind],
-            "circle-radius": clusterRadius,
-            "circle-stroke-color": KIND_STROKE[kind],
-            "circle-stroke-width": kind === "school" ? 0 : KIND_STROKE_WIDTH[kind]
-          }
-        });
-        map.addLayer({
-          id: "count-" + kind,
+          id: kind === "school" ? "school-cluster-count" : "count-" + kind,
           type: "symbol",
           source: kind,
           filter: ["has", "point_count"],
           layout: {
             "text-field": ["get", "point_count_abbreviated"],
-            "text-font": ["Noto Sans Regular"],
-            "text-size": 13
+            "text-font": kind === "school" ? schoolCountFont(map) : ["Noto Sans Regular"],
+            "text-size": kind === "school" ? 14 : 13
           },
           paint: { "text-color": KIND_TEXT[kind] }
         });
@@ -203,7 +212,8 @@
             "icon-allow-overlap": true
           }
         });
-        map.on("click", "clusters-" + kind, (event) => {
+        const clusterLayer = kind === "school" ? "school-cluster" : "clusters-" + kind;
+        map.on("click", clusterLayer, (event) => {
           const feature = event.features && event.features[0];
           if (!feature) return;
           const source = map.getSource(kind);
@@ -217,10 +227,23 @@
           if (!feature) return;
           marker(feature.properties.row_id);
         });
-        map.on("mouseenter", "clusters-" + kind, () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseenter", clusterLayer, () => { map.getCanvas().style.cursor = "pointer"; });
         map.on("mouseenter", "points-" + kind, () => { map.getCanvas().style.cursor = "pointer"; });
-        map.on("mouseleave", "clusters-" + kind, () => { map.getCanvas().style.cursor = ""; });
+        map.on("mouseleave", clusterLayer, () => { map.getCanvas().style.cursor = ""; });
         map.on("mouseleave", "points-" + kind, () => { map.getCanvas().style.cursor = ""; });
+        if (kind === "school") {
+          map.on("click", "school-cluster-ring", (event) => {
+            const feature = event.features && event.features[0];
+            if (!feature) return;
+            const source = map.getSource(kind);
+            source.getClusterExpansionZoom(feature.properties.cluster_id, (error, zoom) => {
+              if (error) return;
+              map.easeTo({ center: feature.geometry.coordinates, zoom: zoom });
+            });
+          });
+          map.on("mouseenter", "school-cluster-ring", () => { map.getCanvas().style.cursor = "pointer"; });
+          map.on("mouseleave", "school-cluster-ring", () => { map.getCanvas().style.cursor = ""; });
+        }
       });
     }
 
