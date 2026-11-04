@@ -211,11 +211,10 @@ def _frame_from_csv(text: str) -> pd.DataFrame:
     width = len(header)
     good: list[list[str]] = []
     bad: list[str] = []
-    data_rows = 0
+    line_numbers: list[int] = []
     for ordinal, fields in enumerate(reader, start=2):
         if not any(cell.strip() for cell in fields):
             continue
-        data_rows += 1
         if len(fields) != width:
             bad.append(
                 f"строка {ordinal}: число полей {len(fields)} не совпадает с заголовком ({width}), "
@@ -223,11 +222,10 @@ def _frame_from_csv(text: str) -> pd.DataFrame:
             )
             continue
         good.append([cell.strip() for cell in fields])
-    if data_rows and not good:
-        detail = "; ".join(bad[:8])
-        raise ValueError(f"число полей не совпадает с заголовком, прежний реестр школ сохранён. {detail}")
+        line_numbers.append(ordinal)
     frame = pd.DataFrame(good, columns=header)
     frame.attrs["school_row_notes"] = bad
+    frame.attrs["school_line_numbers"] = line_numbers
     return frame
 
 
@@ -304,7 +302,9 @@ def _records(frame: pd.DataFrame) -> tuple[list[School], SchoolReport]:
     schools: list[School] = []
     seen_reg: set[str] = set()
     used_ids: set[str] = set()
-    for ordinal, (_, row) in enumerate(frame.iterrows(), start=1):
+    line_numbers = list(frame.attrs.get("school_line_numbers") or [])
+    for position, (_, row) in enumerate(frame.iterrows()):
+        ordinal = line_numbers[position] if position < len(line_numbers) else position + 2
         name = _cell(row, columns.get("name")) or _cell(row, columns.get("full_name")) or _cell(row, columns.get("short_name"))
         reg = _cell(row, columns.get("reg_number"))
         if not name:
@@ -492,6 +492,11 @@ def import_schools(conn: sqlite3.Connection, path: Path) -> SchoolReport:
     except Exception as exc:
         return _keep_previous(conn, path, SchoolReport(source_name=path.name, notes=[f"файл не прочитан: {exc}"]))
     if frame is None or len(frame.index) == 0:
+        notes = list(frame.attrs.get("school_row_notes") or []) if frame is not None else []
+        if notes:
+            report = SchoolReport(source_name=path.name, rejected=len(notes), notes=notes)
+            report.notes.append("ни одна строка не принята, прежний реестр школ сохранён")
+            return _keep_previous(conn, path, report)
         return _keep_previous(
             conn,
             path,
@@ -682,8 +687,10 @@ def schools_source_missing(conn: sqlite3.Connection) -> bool:
 
 
 def school_import_warning(conn: sqlite3.Connection) -> str:
-    """Последний отказ импорта. Пустая строка, если файл принят или протокола ещё нет."""
+    """Последний отказ импорта. Пустая строка, если файл принят, удалён или протокола ещё нет."""
 
+    if schools_source_missing(conn):
+        return ""
     try:
         row = conn.execute(
             "SELECT accepted, note FROM school_import ORDER BY id DESC LIMIT 1"

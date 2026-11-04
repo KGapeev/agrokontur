@@ -145,6 +145,29 @@
           clusterMaxZoom: 10,
           clusterRadius: 48
         });
+        const clusterRadius = ["step", ["get", "point_count"], 16, 10, 20, 50, 26];
+        if (kind === "school") {
+          map.addLayer({
+            id: "clusters-school-edge",
+            type: "circle",
+            source: kind,
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-color": "#4D5759",
+              "circle-radius": ["+", clusterRadius, 3]
+            }
+          });
+          map.addLayer({
+            id: "clusters-school-halo",
+            type: "circle",
+            source: kind,
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-color": "#ffffff",
+              "circle-radius": ["+", clusterRadius, 2]
+            }
+          });
+        }
         map.addLayer({
           id: "clusters-" + kind,
           type: "circle",
@@ -152,9 +175,9 @@
           filter: ["has", "point_count"],
           paint: {
             "circle-color": KIND_COLOR[kind],
-            "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 26],
+            "circle-radius": clusterRadius,
             "circle-stroke-color": KIND_STROKE[kind],
-            "circle-stroke-width": KIND_STROKE_WIDTH[kind]
+            "circle-stroke-width": kind === "school" ? 0 : KIND_STROKE_WIDTH[kind]
           }
         });
         map.addLayer({

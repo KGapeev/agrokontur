@@ -1,6 +1,9 @@
 """Фильтр численности оставляет на карте, в сводке и в таблице только точки внутри подходящих территорий."""
 
+import logging
+
 from shapely.geometry import box
+from streamlit.testing.v1 import AppTest
 
 from agrokontur.domain.metrics import build_header
 from agrokontur.domain.models import Filters, Org, Selection
@@ -19,15 +22,7 @@ from agrokontur.geo.population_filter import (
     values_of,
 )
 from agrokontur.geo.population_scale import POPULATION_SCALE
-from agrokontur.ui.screen import slider_value_argument
 from agrokontur.ui.view import build_slice, focus_population, territory_table_rows
-
-
-def test_population_slider_skips_value_when_the_pair_is_already_stored():
-    assert slider_value_argument(("0", "и выше")) is None
-    assert slider_value_argument(("1 чел.", "50 тыс.")) is None
-    assert slider_value_argument(None) == ("0", "и выше")
-    assert slider_value_argument("50 тыс.") == ("0", "и выше")
 
 
 PALETTE = {
@@ -249,6 +244,56 @@ def test_workbook_has_a_schools_sheet_and_a_schools_column():
     titles = [cell.value for cell in book["Территории"][1]]
     assert "Школы в реестре" in titles
     assert "Школы на карте" in titles
+
+
+def _population_page() -> None:
+    import streamlit as st
+
+    from agrokontur.ui.screen import _population_range
+
+    lo, hi = _population_range(True)
+    st.session_state["applied_population"] = (lo, None if hi is None else int(hi))
+
+
+def _applied(app: AppTest) -> tuple:
+    return tuple(app.session_state["applied_population"])
+
+
+def _no_slider_warning(caplog: logging.LogRecord | object) -> None:
+    assert "Session State API" not in caplog.text
+
+
+def test_classes_then_slider_apply_on_the_first_move(caplog):
+    caplog.set_level(logging.WARNING)
+    app = AppTest.from_function(_population_page)
+    app.run()
+    assert _applied(app) == (0, None)
+    app.select_slider[0].set_range("0", "50 тыс.").run()
+    assert _applied(app) == (0, 50_000)
+    assert tuple(app.select_slider[0].value) == ("0", "50 тыс.")
+    narrowed = [item for item in app.multiselect[0].value if item != "25–50 тыс."]
+    app.multiselect[0].set_value(narrowed).run()
+    assert _applied(app) == (0, 25_000)
+    assert tuple(app.select_slider[0].value) == ("0", "25 тыс.")
+    app.select_slider[0].set_range("0", "10 тыс.").run()
+    assert _applied(app) == (0, 10_000)
+    assert tuple(app.select_slider[0].value) == ("0", "10 тыс.")
+    _no_slider_warning(caplog)
+
+
+def test_slider_then_classes_apply_on_the_first_move(caplog):
+    caplog.set_level(logging.WARNING)
+    app = AppTest.from_function(_population_page)
+    app.run()
+    app.multiselect[0].set_value(["до 1 тыс.", "1–5 тыс."]).run()
+    assert _applied(app) == (1, 5_000)
+    assert tuple(app.select_slider[0].value) == ("1 чел.", "5 тыс.")
+    app.select_slider[0].set_range("0", "10 тыс.").run()
+    assert _applied(app) == (0, 10_000)
+    assert tuple(app.select_slider[0].value) == ("0", "10 тыс.")
+    app.select_slider[0].set_range("0", "50 тыс.").run()
+    assert _applied(app) == (0, 50_000)
+    _no_slider_warning(caplog)
 
 
 def test_designer_palette_replaces_intermediate_steps():
