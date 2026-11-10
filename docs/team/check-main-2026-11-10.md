@@ -84,4 +84,4 @@ pip install -r requirements.txt ruff
 
 Повтор [run 42774397344](https://github.com/KGapeev/agrokontur/actions/runs/42774397344) завершился отказом: `run 42774397344 cannot be rerun; Resource not accessible by integration`. В workflow нет `workflow_dispatch`, поэтому запуск с вершины `main` этой командой тоже недоступен. Пустой коммит не создавался.
 
-Этот файл — единственное изменение относительно `50b1b7d`. CI этого PR, если он запущен, проверяет тот же код плюс отчёт.
+Отчёт — единственное изменение относительно `50b1b7d` — лежит в PR #20: https://github.com/KGapeev/agrokontur/pull/20. CI `main` на `50b1b7d` остаётся cancelled. Прогон CI этого PR проверяет тот же код плюс этот файл; статус смотреть в проверках PR.
