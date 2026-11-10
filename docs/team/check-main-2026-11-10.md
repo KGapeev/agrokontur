@@ -84,4 +84,6 @@ pip install -r requirements.txt ruff
 
 Повтор [run 42774397344](https://github.com/KGapeev/agrokontur/actions/runs/42774397344) завершился отказом: `run 42774397344 cannot be rerun; Resource not accessible by integration`. В workflow нет `workflow_dispatch`, поэтому запуск с вершины `main` этой командой тоже недоступен. Пустой коммит не создавался.
 
-Отчёт — единственное изменение относительно `50b1b7d` — лежит в PR #20: https://github.com/KGapeev/agrokontur/pull/20. CI `main` на `50b1b7d` остаётся cancelled. Прогон CI этого PR проверяет тот же код плюс этот файл; статус смотреть в проверках PR.
+Отчёт — единственное изменение относительно `50b1b7d` — лежит в PR #20: https://github.com/KGapeev/agrokontur/pull/20. CI `main` на `50b1b7d` остаётся cancelled.
+
+CI PR #20 на коммите `b6d90f6` — **success**, [run 42786776616](https://github.com/KGapeev/agrokontur/actions/runs/42786776616). Job `test`: Install, Ruff, Pytest и pip-audit зелёные. Job `build`: образ собрался, Trivy завершился успешно. Предыдущий прогон того же PR на `8f7d616` ([run 42786721757](https://github.com/KGapeev/agrokontur/actions/runs/42786721757)) отменён следующим push в ту же группу `cancel-in-progress`, так же, как прогоны на `main`. PR не слит.
