@@ -296,6 +296,132 @@ def test_slider_then_classes_apply_on_the_first_move(caplog):
     _no_slider_warning(caplog)
 
 
+def _reset_page() -> None:
+    """Тот же порядок, что у экрана: сначала съесть «Сброс», потом нарисовать ползунок и срез."""
+
+    import streamlit as st
+    from shapely.geometry import box
+
+    from agrokontur.domain.models import Org
+    from agrokontur.geo.contours import Territory
+    from agrokontur.geo.population_filter import apply_population_filter
+    from agrokontur.ui.screen import _consume_reset, _ensure_defaults, _population_range
+
+    _ensure_defaults()
+    _consume_reset()
+    if st.button("Сброс", key="reset"):
+        st.session_state._reset = True
+        st.rerun()
+    lo, hi = _population_range(True)
+    small = Territory("municipal", "mo-small", "Малый", "s", "south", box(0, 0, 1, 1))
+    big = Territory("municipal", "mo-big", "Большой", "s", "south", box(2, 2, 3, 3))
+    orgs = [
+        Org(
+            "co-small",
+            "company",
+            "co-small",
+            "ул. Полевая, д. 1",
+            "on_map",
+            "s",
+            "s",
+            lat=0.5,
+            lon=0.5,
+            precision="building",
+        ),
+        Org(
+            "co-big",
+            "company",
+            "co-big",
+            "ул. Полевая, д. 1",
+            "on_map",
+            "s",
+            "s",
+            lat=2.5,
+            lon=2.5,
+            precision="building",
+        ),
+        Org(
+            "school-small",
+            "school",
+            "school-small",
+            "ул. Полевая, д. 1",
+            "on_map",
+            "s",
+            "s",
+            lat=0.2,
+            lon=0.2,
+            precision="building",
+        ),
+        Org(
+            "co-nocoord",
+            "company",
+            "без точки",
+            "ул. Полевая, д. 2",
+            "no_building",
+            "s",
+            "s",
+        ),
+    ]
+    cut = apply_population_filter(orgs, [small, big], {"mo-small": 800, "mo-big": 80_000}, lo, hi)
+    if cut.active:
+        st.caption(cut.caption)
+    st.session_state["applied_population"] = (lo, None if hi is None else int(hi))
+    st.session_state["kept_ids"] = sorted(org.row_id for org in cut.orgs)
+
+
+def _captions(app: AppTest) -> list[str]:
+    return [item.value for item in app.caption]
+
+
+def _kept(app: AppTest) -> set[str]:
+    return set(app.session_state["kept_ids"])
+
+
+def test_reset_returns_population_slider_caption_and_rows(caplog):
+    caplog.set_level(logging.WARNING)
+    app = AppTest.from_function(_reset_page)
+    app.run()
+    assert _applied(app) == (0, None)
+    assert _kept(app) == {"co-small", "co-big", "school-small", "co-nocoord"}
+    assert _captions(app) == []
+    app.select_slider[0].set_range("0", "50 тыс.").run()
+    assert _applied(app) == (0, 50_000)
+    assert tuple(app.select_slider[0].value) == ("0", "50 тыс.")
+    assert _kept(app) == {"co-small", "school-small"}
+    assert any(text.startswith("Фильтр населения") for text in _captions(app))
+    app.button(key="reset").click().run()
+    assert _applied(app) == (0, None)
+    assert tuple(app.select_slider[0].value) == ("0", "и выше")
+    assert list(app.multiselect[0].value) == [band.label for band in BANDS]
+    assert _kept(app) == {"co-small", "co-big", "school-small", "co-nocoord"}
+    assert _captions(app) == []
+    app.select_slider[0].set_range("0", "10 тыс.").run()
+    assert _applied(app) == (0, 10_000)
+    assert tuple(app.select_slider[0].value) == ("0", "10 тыс.")
+    _no_slider_warning(caplog)
+
+
+def test_reset_after_classes_then_first_slider_move(caplog):
+    caplog.set_level(logging.WARNING)
+    app = AppTest.from_function(_reset_page)
+    app.run()
+    app.multiselect[0].set_value(["до 1 тыс.", "1–5 тыс."]).run()
+    assert _applied(app) == (1, 5_000)
+    assert tuple(app.select_slider[0].value) == ("1 чел.", "5 тыс.")
+    app.button(key="reset").click().run()
+    assert _applied(app) == (0, None)
+    assert tuple(app.select_slider[0].value) == ("0", "и выше")
+    assert _captions(app) == []
+    assert _kept(app) == {"co-small", "co-big", "school-small", "co-nocoord"}
+    app.multiselect[0].set_value(["до 1 тыс.", "1–5 тыс."]).run()
+    assert _applied(app) == (1, 5_000)
+    assert tuple(app.select_slider[0].value) == ("1 чел.", "5 тыс.")
+    app.select_slider[0].set_range("0", "10 тыс.").run()
+    assert _applied(app) == (0, 10_000)
+    assert tuple(app.select_slider[0].value) == ("0", "10 тыс.")
+    _no_slider_warning(caplog)
+
+
 def test_designer_palette_replaces_intermediate_steps():
     assert POPULATION_SCALE.unknown_swatch == "#8B9293"
     assert POPULATION_SCALE.zero_color == "#E6E7E8"

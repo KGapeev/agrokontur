@@ -159,8 +159,11 @@ def _consume_reset() -> None:
     for key, value in DEFAULTS.items():
         st.session_state[key] = list(value) if isinstance(value, list) else value
     # Ключи ползунка не задаём заранее: иначе Streamlit предупреждает о двойном значении.
+    # Фильтр и подпись читают pop_bounds. pop_range только показывает его, pop_bands — классы.
+    # Удаление всех трёх возвращает «0 — и выше»: следующий прогон собирает виджет из пустого состояния.
     st.session_state.pop("pop_range", None)
     st.session_state.pop("pop_bands", None)
+    st.session_state.pop("pop_bounds", None)
     # Новый ключ виджета, чтобы браузер не вернул прежнее «выключено».
     st.session_state.layer_epoch += 1
     st.session_state.selected = ""
