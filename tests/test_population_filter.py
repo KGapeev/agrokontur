@@ -389,7 +389,13 @@ def test_reset_returns_population_slider_caption_and_rows(caplog):
     assert tuple(app.select_slider[0].value) == ("0", "50 тыс.")
     assert _kept(app) == {"co-small", "school-small"}
     assert any(text.startswith("Фильтр населения") for text in _captions(app))
+    assert app.select_slider[0].key == "pop_range-0-0"
+    assert app.multiselect[0].key == "pop_bands-0"
     app.button(key="reset").click().run()
+    assert app.select_slider[0].key == "pop_range-1-0"
+    assert app.multiselect[0].key == "pop_bands-1"
+    assert "pop_range-0-0" not in app.session_state
+    assert "pop_bands-0" not in app.session_state
     assert _applied(app) == (0, None)
     assert tuple(app.select_slider[0].value) == ("0", "и выше")
     assert list(app.multiselect[0].value) == [band.label for band in BANDS]
@@ -408,7 +414,10 @@ def test_reset_after_classes_then_first_slider_move(caplog):
     app.multiselect[0].set_value(["до 1 тыс.", "1–5 тыс."]).run()
     assert _applied(app) == (1, 5_000)
     assert tuple(app.select_slider[0].value) == ("1 чел.", "5 тыс.")
+    assert app.select_slider[0].key == "pop_range-0-1"
     app.button(key="reset").click().run()
+    assert app.select_slider[0].key == "pop_range-1-0"
+    assert app.multiselect[0].key == "pop_bands-1"
     assert _applied(app) == (0, None)
     assert tuple(app.select_slider[0].value) == ("0", "и выше")
     assert _captions(app) == []
