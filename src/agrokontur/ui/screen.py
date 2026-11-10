@@ -186,14 +186,6 @@ def _status_text(org) -> str:
     return f"метки нет: {marker_label(org)}"
 
 
-def slider_value_argument(stored) -> tuple[str, str] | None:
-    """Пара уже лежит в состоянии — ползунку не передаём value, иначе Streamlit предупреждает о двойной установке."""
-
-    if _pair(stored) is None:
-        return ("0", "и выше")
-    return None
-
-
 def _clamp(key: str, options: list[str]) -> None:
     current = st.session_state.get(key) or []
     st.session_state[key] = [item for item in current if item in options]
@@ -626,42 +618,52 @@ def _sync_pop_from_slider() -> None:
     pair = _pair(st.session_state.get("pop_range"))
     if pair is None:
         return
+    st.session_state.pop_bounds = pair
     lo, hi = values_of(pair[0], pair[1])
     st.session_state.pop_bands = bands_covering(lo, hi)
 
 
 def _sync_pop_from_bands() -> None:
-    chosen = list(st.session_state.pop_bands or [])
+    valid = {band.label for band in BANDS}
+    chosen = [item for item in (st.session_state.pop_bands or []) if item in valid]
     if not chosen:
         st.session_state.pop_bands = [band.label for band in BANDS]
-        st.session_state.pop_range = ("0", "и выше")
-        return
-    lo, hi = span_of(chosen)
-    st.session_state.pop_bands = bands_covering(lo, hi)
-    st.session_state.pop_range = edge_pair(lo, hi)
+        st.session_state.pop_bounds = ("0", "и выше")
+    else:
+        lo, hi = span_of(chosen)
+        st.session_state.pop_bands = bands_covering(lo, hi)
+        st.session_state.pop_bounds = edge_pair(lo, hi)
+    # Ключ ползунка не переписываем: вместе с value это предупреждение Streamlit.
+    # Удаление заставляет следующий прогон собрать диапазон из pop_bounds.
+    st.session_state.pop("pop_range", None)
 
 
 def _population_range(has_rows: bool) -> tuple[int, int | None]:
     if not has_rows:
         st.caption("Фильтр численности выключен: нет таблицы населения.")
         return 0, None
-    # value из двух подписей делает ползунок диапазоном. Одно значение в состоянии
-    # остаётся от прежнего одиночного ползунка — его убираем до создания виджета.
+    if _pair(st.session_state.get("pop_bounds")) is None:
+        st.session_state.pop_bounds = ("0", "и выше")
+    # Одно значение остаётся от прежнего одиночного ползунка — его убираем до виджета.
     if _pair(st.session_state.get("pop_range")) is None and "pop_range" in st.session_state:
         del st.session_state["pop_range"]
     if "pop_bands" in st.session_state:
         valid_bands = {band.label for band in BANDS}
-        st.session_state.pop_bands = [item for item in st.session_state.pop_bands if item in valid_bands]
-    slider_args = {
-        "options": list(EDGE_LABELS),
-        "key": "pop_range",
-        "on_change": _sync_pop_from_slider,
-        "help": "Правая граница не входит в диапазон. Отметка «50 тыс.» значит «до 50 тыс.». Ноль жителей — класс «0 — не живут», «до 1 тыс.» начинается с 1.",
-    }
-    default_range = slider_value_argument(st.session_state.get("pop_range"))
-    if default_range is not None:
-        slider_args["value"] = default_range
-    st.select_slider("Население, от и до", **slider_args)
+        current = list(st.session_state.pop_bands or [])
+        cleaned = [item for item in current if item in valid_bands]
+        if cleaned != current:
+            st.session_state.pop_bands = cleaned
+    # value из двух подписей держит режим диапазона. Если ключ уже есть, это значение
+    # самого виджета, а не запись через Session State API, поэтому предупреждения нет.
+    shown = _pair(st.session_state.get("pop_range")) or _pair(st.session_state.pop_bounds)
+    st.select_slider(
+        "Население, от и до",
+        options=list(EDGE_LABELS),
+        value=shown,
+        key="pop_range",
+        on_change=_sync_pop_from_slider,
+        help="Правая граница не входит в диапазон. Отметка «50 тыс.» значит «до 50 тыс.». Ноль жителей — класс «0 — не живут», «до 1 тыс.» начинается с 1.",
+    )
     band_args = {
         "key": "pop_bands",
         "on_change": _sync_pop_from_bands,
@@ -670,7 +672,8 @@ def _population_range(has_rows: bool) -> tuple[int, int | None]:
     if "pop_bands" not in st.session_state:
         band_args["default"] = [band.label for band in BANDS]
     st.multiselect("Классы населения", [band.label for band in BANDS], **band_args)
-    pair = _pair(st.session_state.get("pop_range"))
+    # Фильтр читает pop_bounds: его пишут оба колбэка, ползунок только показывает.
+    pair = _pair(st.session_state.get("pop_bounds"))
     if pair is None:
         return 0, None
     return values_of(pair[0], pair[1])

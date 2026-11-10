@@ -113,8 +113,21 @@ def test_school_marker_keeps_hexagon_letter_and_a_white_halo():
     assert image.getpixel((32, 32))[:3] == (0x23, 0x7F, 0x99)
     assert image.getpixel((32, 6))[:3] == (255, 255, 255)
     page = (UI / "map_component" / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert 'school: "#ffffff"' in page
-    assert "KIND_STROKE_WIDTH" in page
+    ring = page.split('id: "school-cluster-ring"', 1)[1].split("map.addLayer", 1)[0]
+    fill = page.split('id: "school-cluster",', 1)[1].split("map.addLayer", 1)[0]
+    assert '"circle-color": "#FFFFFF"' in ring
+    assert '["step", ["get", "point_count"], 19, 10, 23, 50, 29]' in ring
+    assert '"circle-stroke-color": "#4D5759"' in ring
+    assert '"circle-stroke-width": 1' in ring
+    assert '"circle-color": "#237F99"' in fill
+    assert '["step", ["get", "point_count"], 16, 10, 20, 50, 26]' in fill
+    assert '"circle-stroke-width": 0' in fill
+    assert "Noto Sans Bold" in page
+    assert "school-cluster-count" in page
+    count = page.split("school-cluster-count", 1)[1][:700]
+    assert "text-halo" not in count
+    assert "? 14 : 13" in page
+    assert "KIND_STROKE_WIDTH[kind]" in page
     assert "--ak-cyan-700: #237F99" in (UI / "theme.css").read_text(encoding="utf-8")
 
 

@@ -266,3 +266,48 @@ def test_outside_russia_has_its_own_status_and_missing_contour_keeps_the_point(t
     assert parsed.note == "unchecked"
     assert parsed.lat == 55.75 and parsed.lon == 37.61
     assert any("контур РФ не прочитан" in str(item.message) for item in caught)
+
+
+def test_every_bad_row_is_counted_and_numbered_as_in_the_file(tmp_path):
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    shifted = tmp_path / "schools.csv"
+    shifted.write_text(
+        "Наименование,Координаты,Регион\n"
+        "Вымышленная школа А,55.75, 37.61,Москва\n"
+        "Вымышленная школа Б,55.76, 37.62,Москва\n",
+        encoding="utf-8",
+    )
+    report = import_schools(conn, shifted)
+    assert report.accepted == 0
+    assert report.rejected == 2
+    assert "строка 2:" in report.text
+    assert "строка 3:" in report.text
+    assert "отброшено 2" in report.text
+    numbered = tmp_path / "schools_number.csv"
+    numbered.write_text(
+        "Наименование;Координаты;Регион\n55.75;37.61 37.62;Москва\nВымышленная школа Б;55.76 37.62;Москва\n",
+        encoding="utf-8",
+    )
+    report = import_schools(conn, numbered)
+    assert report.rejected == 1
+    assert report.accepted == 1
+    assert "строка 2:" in report.text
+    assert "в наименовании число" in report.text
+
+
+def test_rejection_warning_disappears_when_the_bad_file_is_removed(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    monkeypatch.setattr("agrokontur.ingest.schools.raw_dir", lambda: raw)
+    path = raw / "schools.csv"
+    path.write_text(
+        "Наименование,Координаты,Регион\nВымышленная школа А,55.75, 37.61,Москва\n",
+        encoding="utf-8",
+    )
+    conn = connect(tmp_path / "app.sqlite")
+    init_db(conn)
+    import_schools(conn, path)
+    assert "число полей" in school_import_warning(conn)
+    path.unlink()
+    assert school_import_warning(conn) == ""
