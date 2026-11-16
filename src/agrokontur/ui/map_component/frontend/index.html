@@ -413,8 +413,11 @@
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
       map.on("moveend", () => {
         // До первого PDF сдвиги не шлём: страница не должна перерисовываться от каждого жеста.
-        // После снимка новый кадр сбрасывает готовый файл, иначе повторная кнопка отдаёт старый охват.
-        if (state.shotPending || !state.shot || !state.map) return;
+        // Флаг в sessionStorage переживает пересоздание iframe, иначе после готового файла
+        // новый холст молчит и кнопка не возвращается.
+        if (state.shotPending || !state.map || !pdfArmed()) return;
+        // Пока Python ждёт снимок, событие камеры затрёт его: кнопка останется на «Снимаем карту…».
+        if ((state.spec && state.spec.snapshot_token) || "") return;
         const fields = cameraFields();
         const key = JSON.stringify(fields);
         if (key === state.cameraKey) return;
@@ -512,6 +515,15 @@
       return canvas.toDataURL("image/png");
     }
     window.agrokonturSnapshot = composeSnapshot;
+    window.agrokonturCamera = cameraFields;
+    window.agrokonturDebug = function () {
+      return {
+        shot: state.shot || "",
+        pending: state.shotPending || "",
+        token: (state.spec && state.spec.snapshot_token) || "",
+        armed: pdfArmed()
+      };
+    };
 
     function drawLegends(ctx, width, height) {
       const cssW = (state.map.getCanvas().clientWidth) || width;
@@ -591,6 +603,21 @@
       ctx.restore();
     }
 
+    function pdfArmed() {
+      if (state.shot) return true;
+      try {
+        return sessionStorage.getItem("agrokonturPdf") === "1";
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function rememberPdf() {
+      try {
+        sessionStorage.setItem("agrokonturPdf", "1");
+      } catch (err) {}
+    }
+
     function cameraFields() {
       if (!state.map) return {};
       const center = state.map.getCenter();
@@ -622,6 +649,7 @@
         }
         state.shot = token;
         state.shotPending = "";
+        rememberPdf();
         const fields = cameraFields();
         state.cameraKey = JSON.stringify(fields);
         send("streamlit:setComponentValue", {

@@ -45,7 +45,7 @@ from agrokontur.export.report import (
     assemble_report,
     offered_pdf_is_stale,
     parse_camera,
-    pdf_ready,
+    pdf_control,
     report_signature,
 )
 from agrokontur.geo.contours import UNAPPROVED, catalog
@@ -1067,9 +1067,11 @@ def _draw_map(view, snapshot_token: str = "") -> None:
     event = agrokontur_map(spec, height=640, key="agromap")
     if isinstance(event, dict) and event.get("event") == "camera":
         remembered = parse_camera(event)
-        if remembered is not None:
+        if remembered is not None and remembered != st.session_state.get("map_camera"):
             st.session_state.map_camera = remembered
-    _take_snapshot(event if isinstance(event, dict) else None)
+    if _take_snapshot(event if isinstance(event, dict) else None):
+        # Второй прогон убирает жетон из карты, иначе сдвиг не доходит: spec всё ещё ждёт снимок.
+        st.rerun()
     if apply_marker(st.session_state, event if isinstance(event, dict) else None):
         st.rerun()
 
@@ -1414,14 +1416,16 @@ def _snapshot_token() -> str:
     return token
 
 
-def _take_snapshot(event: dict | None) -> None:
+def _take_snapshot(event: dict | None) -> bool:
+    """True — снимок только что принят, карте надо убрать жетон."""
+
     if not event or event.get("event") != "snapshot":
-        return
+        return False
     token = str(event.get("token") or "")
     if not token or token != st.session_state.get("pdf_token"):
-        return
+        return False
     if st.session_state.get("pdf_image_token") == token:
-        return
+        return False
     image = event.get("image") or ""
     st.session_state.pdf_image = image if isinstance(image, str) else ""
     st.session_state.pdf_image_token = token
@@ -1430,6 +1434,7 @@ def _take_snapshot(event: dict | None) -> None:
     if taken is not None:
         st.session_state.map_camera = taken
         st.session_state.pdf_camera = taken
+    return True
 
 
 def _clear_pdf_request() -> None:
@@ -1447,8 +1452,8 @@ def _clear_pdf_request() -> None:
         st.session_state.pop(key, None)
 
 
-def _pdf_ready(sig: str) -> bool:
-    return pdf_ready(
+def _pdf_mode(sig: str) -> str:
+    return pdf_control(
         str(st.session_state.get("pdf_token") or ""),
         str(st.session_state.get("pdf_image_token") or ""),
         str(st.session_state.get("pdf_sig") or ""),
@@ -1487,7 +1492,8 @@ def _pdf_button(conn, user, meta, view, financials, scope: SliceScope, sig: str,
 
     # Один слот: смена фильтра заменяет прошлую кнопку, а не оставляет старый файл.
     slot = st.empty()
-    if _pdf_ready(sig):
+    mode = _pdf_mode(sig)
+    if mode == "ready":
         payload, name = _pdf_payload(user, view, financials, scope, meta, sig, book, selection, geoms, population_rows)
         with slot.container():
             st.caption("PDF готов. Нажмите, чтобы сохранить файл.")
@@ -1503,8 +1509,7 @@ def _pdf_button(conn, user, meta, view, financials, scope: SliceScope, sig: str,
             write_event(conn, user.login, "export_pdf", int(meta["id"]), result="pdf")
             conn.commit()
         return
-    waiting = bool(st.session_state.get("pdf_token")) and st.session_state.get("pdf_sig") == sig
-    if waiting:
+    if mode == "waiting":
         slot.caption("Снимаем карту…")
         return
     if slot.button("Скачать PDF", type="primary", key="pdf-ask"):

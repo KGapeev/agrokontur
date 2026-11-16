@@ -189,8 +189,29 @@ def pdf_ready(
     return True
 
 
+def pdf_control(
+    token: str,
+    image_token: str,
+    offered_sig: str,
+    current_sig: str,
+    taken_camera,
+    current_camera,
+) -> str:
+    """Что показать вместо кнопки: готовый файл, ожидание снимка или саму кнопку.
+
+    Сдвиг после готового файла не должен оставлять «Снимаем карту…»:
+    картинка по старому жетону уже есть, просто она больше не про текущий охват.
+    """
+
+    if pdf_ready(token, image_token, offered_sig, current_sig, taken_camera, current_camera):
+        return "ready"
+    if token and offered_sig == current_sig and image_token != token:
+        return "waiting"
+    return "ask"
+
+
 def report_signature(view: Slice, scope: SliceScope, version_id: int) -> str:
-    """Меняется вместе со срезом и положением карты. Старый кадр после сдвига не отдаём."""
+    """Меняется вместе со срезом. Положение карты сюда не входит: его сравнивает pdf_ready."""
 
     filters = view.filters
     payload = {

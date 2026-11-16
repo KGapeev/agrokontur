@@ -12,7 +12,7 @@ from agrokontur.domain.analysis import TerritoryFacts
 from agrokontur.domain.fixture import example_financials, example_orgs
 from agrokontur.domain.models import Filters, Org, Selection
 from agrokontur.export.pdf import build_pdf, decode_map_image, pdf_file_name
-from agrokontur.export.report import SliceScope, assemble_report, parse_camera, pdf_ready, report_signature
+from agrokontur.export.report import SliceScope, assemble_report, parse_camera, pdf_control, pdf_ready, report_signature
 from agrokontur.geo.contours import UNAPPROVED, catalog
 from agrokontur.geo.population_filter import bands_covering
 from agrokontur.ui.view import build_slice, focus_population, territory_table_rows
@@ -271,6 +271,10 @@ def test_map_move_retires_the_previous_snapshot():
     assert pdf_ready("tok", "tok", sig, sig, taken, taken)
     assert not pdf_ready("tok", "tok", sig, sig, taken, moved)
     assert not pdf_ready("tok", "tok", sig, sig + "x", taken, taken)
+    # Снимок уже пришёл. Сдвиг не должен оставлять вечное «Снимаем карту…».
+    assert pdf_control("tok", "tok", sig, sig, taken, taken) == "ready"
+    assert pdf_control("tok", "tok", sig, sig, taken, moved) == "ask"
+    assert pdf_control("tok", "", sig, sig, None, None) == "waiting"
 
 
 def test_map_component_can_capture_the_current_frame():
