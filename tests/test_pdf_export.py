@@ -12,7 +12,7 @@ from agrokontur.domain.analysis import TerritoryFacts
 from agrokontur.domain.fixture import example_financials, example_orgs
 from agrokontur.domain.models import Filters, Org, Selection
 from agrokontur.export.pdf import build_pdf, decode_map_image, pdf_file_name
-from agrokontur.export.report import SliceScope, assemble_report
+from agrokontur.export.report import SliceScope, assemble_report, parse_camera, pdf_ready, report_signature
 from agrokontur.geo.contours import UNAPPROVED, catalog
 from agrokontur.geo.population_filter import bands_covering
 from agrokontur.ui.view import build_slice, focus_population, territory_table_rows
@@ -240,11 +240,46 @@ def test_long_summary_table_repeats_header_on_the_next_page():
     assert "Субъект" in last
 
 
+def test_missing_school_registry_is_an_off_layer_in_the_pdf():
+    view, cells, scope = _russia_view()
+    view.filters.types_on.add("school")
+    scope.schools_present = False
+    document = assemble_report(
+        view,
+        cells,
+        login="analyst",
+        version_id=7,
+        scope=scope,
+        formed_at=datetime(2026, 11, 16, 15, 0, tzinfo=MOSCOW),
+        map_image=_png(),
+    )
+    assert ("Школы", "выключен") in document.filters
+    assert ("Школы", "включён") not in document.filters
+    assert ("Школы", "0", "на карте · в реестре 0") in document.cards
+    text = _plain(build_pdf(document))
+    assert "Школы" in text
+    assert "выключен" in text
+    assert "в реестре 0" in text
+
+
+def test_map_move_retires_the_previous_snapshot():
+    view, _cells, scope = _russia_view()
+    sig = report_signature(view, scope, 1)
+    taken = parse_camera({"event": "snapshot", "lng": 37.6173, "lat": 55.7558, "zoom": 4.2, "bearing": 0, "pitch": 0})
+    moved = parse_camera({"event": "camera", "lng": 30.3, "lat": 59.9, "zoom": 6.5})
+    assert taken == (37.6173, 55.7558, 4.2, 0.0, 0.0)
+    assert pdf_ready("tok", "tok", sig, sig, taken, taken)
+    assert not pdf_ready("tok", "tok", sig, sig, taken, moved)
+    assert not pdf_ready("tok", "tok", sig, sig + "x", taken, taken)
+
+
 def test_map_component_can_capture_the_current_frame():
     html = (ROOT / "src" / "agrokontur" / "ui" / "map_component" / "frontend" / "index.html").read_text(encoding="utf-8")
     assert "preserveDrawingBuffer: true" in html
     assert "snapshot_token" in html
     assert "composeSnapshot" in html
+    assert 'map.on("moveend"' in html
+    assert 'event: "camera"' in html
     font = ROOT / "src" / "agrokontur" / "export" / "fonts" / "DejaVuSans.ttf"
     bold = ROOT / "src" / "agrokontur" / "export" / "fonts" / "DejaVuSans-Bold.ttf"
     assert font.is_file() and font.stat().st_size > 100_000

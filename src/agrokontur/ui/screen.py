@@ -40,7 +40,14 @@ from agrokontur.domain.status import marker_label
 from agrokontur.domain.territory import coordinate_ok
 from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
 from agrokontur.export.pdf import build_pdf, decode_map_image, pdf_file_name
-from agrokontur.export.report import SliceScope, assemble_report, report_signature
+from agrokontur.export.report import (
+    SliceScope,
+    assemble_report,
+    offered_pdf_is_stale,
+    parse_camera,
+    pdf_ready,
+    report_signature,
+)
 from agrokontur.geo.contours import UNAPPROVED, catalog
 from agrokontur.domain.schools import card_lines
 from agrokontur.geo.municipal import map_areas, match_population
@@ -587,12 +594,12 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     if cut.active:
         focus_population(view, {org.row_id for org in cut.orgs}, financials)
     _attach_areas(view, book, selection, population_rows, cut)
-    scope = _report_scope(selection, lo, hi, cut, population_rows)
-    sig = report_signature(view, scope, int(meta["id"]))
-    if st.session_state.get("pdf_sig") not in (None, "", sig):
-        _clear_pdf_request()
+    scope = _report_scope(selection, lo, hi, cut, population_rows, schools_present=bool(school_orgs))
     with right:
-        _draw_map(view, _snapshot_token(sig))
+        _draw_map(view, _snapshot_token())
+    sig = report_signature(view, scope, int(meta["id"]))
+    if offered_pdf_is_stale(str(st.session_state.get("pdf_sig") or ""), sig):
+        _clear_pdf_request()
     _org_dialog_if_selected(view, working, financials, index, school_cards)
     _metrics(view, financials, int(meta["id"]))
     _signals(view)
@@ -1058,6 +1065,10 @@ def _draw_map(view, snapshot_token: str = "") -> None:
         "snapshot_token": snapshot_token,
     }
     event = agrokontur_map(spec, height=640, key="agromap")
+    if isinstance(event, dict) and event.get("event") == "camera":
+        remembered = parse_camera(event)
+        if remembered is not None:
+            st.session_state.map_camera = remembered
     _take_snapshot(event if isinstance(event, dict) else None)
     if apply_marker(st.session_state, event if isinstance(event, dict) else None):
         st.rerun()
@@ -1358,7 +1369,15 @@ def _territory_table(view) -> None:
     st.dataframe(pd.DataFrame(records), hide_index=True, width="stretch")
 
 
-def _report_scope(selection, lo: int, hi: int | None, cut: PopulationCut, population_rows) -> SliceScope:
+def _report_scope(
+    selection,
+    lo: int,
+    hi: int | None,
+    cut: PopulationCut,
+    population_rows,
+    *,
+    schools_present: bool,
+) -> SliceScope:
     district = st.session_state.get("dist") or ""
     if district == "Россия":
         district = ""
@@ -1384,12 +1403,11 @@ def _report_scope(selection, lo: int, hi: int | None, cut: PopulationCut, popula
         population_hi=hi,
         population_bands=tuple(bands_covering(lo, hi)) if active else (),
         population_caption=cut.caption if active else "",
+        schools_present=schools_present,
     )
 
 
-def _snapshot_token(sig: str) -> str:
-    if st.session_state.get("pdf_sig") != sig:
-        return ""
+def _snapshot_token() -> str:
     token = st.session_state.get("pdf_token") or ""
     if not token or st.session_state.get("pdf_image_token") == token:
         return ""
@@ -1408,6 +1426,10 @@ def _take_snapshot(event: dict | None) -> None:
     st.session_state.pdf_image = image if isinstance(image, str) else ""
     st.session_state.pdf_image_token = token
     st.session_state.pdf_map_error = str(event.get("error") or "")
+    taken = parse_camera(event)
+    if taken is not None:
+        st.session_state.map_camera = taken
+        st.session_state.pdf_camera = taken
 
 
 def _clear_pdf_request() -> None:
@@ -1420,13 +1442,20 @@ def _clear_pdf_request() -> None:
         "pdf_bytes",
         "pdf_bytes_sig",
         "pdf_name",
+        "pdf_camera",
     ):
         st.session_state.pop(key, None)
 
 
 def _pdf_ready(sig: str) -> bool:
-    token = st.session_state.get("pdf_token") or ""
-    return bool(token) and st.session_state.get("pdf_image_token") == token and st.session_state.get("pdf_sig") == sig
+    return pdf_ready(
+        str(st.session_state.get("pdf_token") or ""),
+        str(st.session_state.get("pdf_image_token") or ""),
+        str(st.session_state.get("pdf_sig") or ""),
+        sig,
+        st.session_state.get("pdf_camera"),
+        st.session_state.get("map_camera"),
+    )
 
 
 def _pdf_payload(user, view, financials, scope: SliceScope, meta, sig: str, book, selection, geoms, population_rows) -> tuple[bytes, str]:
@@ -1487,6 +1516,7 @@ def _pdf_button(conn, user, meta, view, financials, scope: SliceScope, sig: str,
         st.session_state.pdf_bytes = b""
         st.session_state.pdf_bytes_sig = ""
         st.session_state.pdf_name = ""
+        st.session_state.pdf_camera = None
         st.rerun()
 
 

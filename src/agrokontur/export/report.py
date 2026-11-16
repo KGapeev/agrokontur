@@ -47,6 +47,8 @@ class SliceScope:
     population_bands: tuple[str, ...] = ()
     population_caption: str = ""
     facts: TerritoryFacts | None = None
+    # Нет файла школ: клетка на экране пустая, даже если фильтр по умолчанию считает слой включённым.
+    schools_present: bool = True
 
 
 @dataclass
@@ -145,8 +147,50 @@ def assemble_report(
     )
 
 
+def parse_camera(event: dict | None) -> tuple[float, float, float, float, float] | None:
+    """Центр и масштаб после сдвига карты. None — это не событие камеры."""
+
+    if not isinstance(event, dict) or event.get("event") not in {"camera", "snapshot"}:
+        return None
+    if "lng" not in event or "lat" not in event or "zoom" not in event:
+        return None
+    try:
+        return (
+            round(float(event["lng"]), 5),
+            round(float(event["lat"]), 5),
+            round(float(event["zoom"]), 2),
+            round(float(event.get("bearing") or 0), 1),
+            round(float(event.get("pitch") or 0), 1),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def offered_pdf_is_stale(offered_sig: str, current_sig: str) -> bool:
+    """Готовый файл нельзя скачать снова, если срез уже другой."""
+
+    return bool(offered_sig) and offered_sig != current_sig
+
+
+def pdf_ready(
+    token: str,
+    image_token: str,
+    offered_sig: str,
+    current_sig: str,
+    taken_camera,
+    current_camera,
+) -> bool:
+    """Файл на кнопке — это кадр на момент снимка. Сдвиг или масштаб требуют новый кадр."""
+
+    if not token or image_token != token or offered_sig != current_sig:
+        return False
+    if taken_camera is not None and current_camera is not None and tuple(taken_camera) != tuple(current_camera):
+        return False
+    return True
+
+
 def report_signature(view: Slice, scope: SliceScope, version_id: int) -> str:
-    """Меняется вместе со срезом. Старый PDF после смены фильтра не отдаём."""
+    """Меняется вместе со срезом и положением карты. Старый кадр после сдвига не отдаём."""
 
     filters = view.filters
     payload = {
@@ -178,6 +222,7 @@ def report_signature(view: Slice, scope: SliceScope, version_id: int) -> str:
         "legend": len(view.population_legend or []),
         "registry": view.header.company_registry,
         "on_map": view.header.company_map,
+        "schools_present": scope.schools_present,
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
 
@@ -197,7 +242,7 @@ def _filters(view: Slice, scope: SliceScope) -> list[tuple[str, str]]:
         ("СУЗы", _layer("suz", filters.types_on)),
         ("Вузы", _layer("vuz", filters.types_on)),
         ("Компании", _layer("company", filters.types_on)),
-        ("Школы", _layer("school", filters.types_on)),
+        ("Школы", _school_layer(filters.types_on, scope.schools_present)),
         ("Скрыть чужой тип", "да" if filters.hide_others else UNSET),
         ("Поиск", filters.search.strip() or UNSET),
         ("Вид", _joined(filters.kinds)),
@@ -391,6 +436,12 @@ def _edge(value: int) -> str:
 
 def _layer(code: str, types_on: set[str]) -> str:
     return "включён" if code in types_on else "выключен"
+
+
+def _school_layer(types_on: set[str], schools_present: bool) -> str:
+    if not schools_present:
+        return "выключен"
+    return _layer("school", types_on)
 
 
 def _joined(values: set[str]) -> str:

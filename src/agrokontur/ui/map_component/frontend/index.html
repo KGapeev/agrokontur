@@ -44,7 +44,7 @@
   </div>
   <script src="maplibre-gl.js?v=2"></script>
   <script>
-    const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "", shot: "", shotPending: "" };
+    const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "", shot: "", shotPending: "", cameraKey: "" };
     const KINDS = ["suz", "vuz", "company", "school"];
     const KIND_COLOR = { suz: "#FCBC48", vuz: "#9CD83C", company: "#5858F8", school: "#237F99" };
     const KIND_STROKE = { suz: "#4D5759", vuz: "#4D5759", company: "#4D5759", school: "#ffffff" };
@@ -411,6 +411,19 @@
       });
       state.map = map;
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+      map.on("moveend", () => {
+        // До первого PDF сдвиги не шлём: страница не должна перерисовываться от каждого жеста.
+        // После снимка новый кадр сбрасывает готовый файл, иначе повторная кнопка отдаёт старый охват.
+        if (state.shotPending || !state.shot || !state.map) return;
+        const fields = cameraFields();
+        const key = JSON.stringify(fields);
+        if (key === state.cameraKey) return;
+        state.cameraKey = key;
+        send("streamlit:setComponentValue", {
+          value: Object.assign({ event: "camera", nonce: Date.now() }, fields),
+          dataType: "json"
+        });
+      });
       let loaded = false;
       map.on("load", () => {
         loaded = true;
@@ -578,6 +591,18 @@
       ctx.restore();
     }
 
+    function cameraFields() {
+      if (!state.map) return {};
+      const center = state.map.getCenter();
+      return {
+        lng: Math.round(center.lng * 1e5) / 1e5,
+        lat: Math.round(center.lat * 1e5) / 1e5,
+        zoom: Math.round(state.map.getZoom() * 100) / 100,
+        bearing: Math.round((state.map.getBearing() || 0) * 10) / 10,
+        pitch: Math.round((state.map.getPitch() || 0) * 10) / 10
+      };
+    }
+
     function scheduleShot(spec) {
       const token = (spec && spec.snapshot_token) || "";
       if (!token || !state.map || state.shot === token || state.shotPending === token) return;
@@ -597,8 +622,13 @@
         }
         state.shot = token;
         state.shotPending = "";
+        const fields = cameraFields();
+        state.cameraKey = JSON.stringify(fields);
         send("streamlit:setComponentValue", {
-          value: { event: "snapshot", token: token, image: image, error: error, nonce: Date.now() },
+          value: Object.assign(
+            { event: "snapshot", token: token, image: image, error: error, nonce: Date.now() },
+            fields
+          ),
           dataType: "json"
         });
       };
