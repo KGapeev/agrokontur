@@ -44,7 +44,7 @@
   </div>
   <script src="maplibre-gl.js?v=2"></script>
   <script>
-    const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "" };
+    const state = { map: null, fit: null, basemap: null, ready: false, spec: null, flew: "", shot: "", shotPending: "" };
     const KINDS = ["suz", "vuz", "company", "school"];
     const KIND_COLOR = { suz: "#FCBC48", vuz: "#9CD83C", company: "#5858F8", school: "#237F99" };
     const KIND_STROKE = { suz: "#4D5759", vuz: "#4D5759", company: "#4D5759", school: "#ffffff" };
@@ -346,6 +346,7 @@
         doFit(spec);
       }
       flyToRow(spec);
+      scheduleShot(spec);
     }
 
     function flyToRow(spec) {
@@ -391,6 +392,8 @@
         state.ready = false;
         state.fit = null;
         state.flew = "";
+        state.shot = "";
+        state.shotPending = "";
       }
       state.basemap = spec.basemap;
       state.fellBack = false;
@@ -401,7 +404,10 @@
         style: styleOf(spec),
         center: view.center,
         zoom: view.zoom,
-        attributionControl: true
+        attributionControl: true,
+        // У MapLibre 5 флаг буфера лежит в canvasContextAttributes.
+        // Без него toDataURL снимает пустой холст: кадр уже стёрт после отрисовки.
+        canvasContextAttributes: { preserveDrawingBuffer: true }
       });
       state.map = map;
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
@@ -423,6 +429,187 @@
         showBasemapDown();
         map.setStyle(blankStyle);
       });
+    }
+
+    function swatch(ctx, kind, x, y, size) {
+      ctx.save();
+      ctx.fillStyle = KIND_COLOR[kind];
+      ctx.strokeStyle = kind === "school" ? "#4D5759" : "#4D5759";
+      ctx.lineWidth = Math.max(1, size * 0.12);
+      if (kind === "suz") {
+        ctx.beginPath();
+        ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (kind === "vuz") {
+        ctx.translate(x + size / 2, y + size / 2);
+        ctx.rotate(Math.PI / 4);
+        const side = size * 0.72;
+        ctx.fillRect(-side / 2, -side / 2, side, side);
+        ctx.strokeRect(-side / 2, -side / 2, side, side);
+      } else if (kind === "school") {
+        const cx = x + size / 2;
+        const cy = y + size / 2;
+        const r = size / 2;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i += 1) {
+          const angle = Math.PI / 6 + i * Math.PI / 3;
+          const px = cx + r * Math.cos(angle);
+          const py = cy + r * Math.sin(angle);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(x, y, size, size);
+        ctx.strokeRect(x, y, size, size);
+      }
+      ctx.restore();
+    }
+
+    function roundBox(ctx, x, y, w, h, radius) {
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.fill();
+      ctx.strokeStyle = "#E4E4E4";
+      ctx.lineWidth = Math.max(1, radius * 0.15);
+      ctx.stroke();
+    }
+
+    function composeSnapshot() {
+      const src = state.map.getCanvas();
+      const maxW = 1400;
+      const ratio = src.width > maxW ? maxW / src.width : 1;
+      const width = Math.max(1, Math.round(src.width * ratio));
+      const height = Math.max(1, Math.round(src.height * ratio));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(src, 0, 0, width, height);
+      drawLegends(ctx, width, height);
+      return canvas.toDataURL("image/png");
+    }
+    window.agrokonturSnapshot = composeSnapshot;
+
+    function drawLegends(ctx, width, height) {
+      const cssW = (state.map.getCanvas().clientWidth) || width;
+      const unit = width / cssW;
+      const spec = state.spec || {};
+      ctx.save();
+      ctx.font = Math.round(13 * unit) + "px sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#4D5759";
+      const items = [
+        { kind: "suz", label: "СУЗ" },
+        { kind: "vuz", label: "вуз" },
+        { kind: "company", label: "компания" },
+        { kind: "school", label: "школа" }
+      ];
+      const gap = 12 * unit;
+      const sw = 14 * unit;
+      const padX = 14 * unit;
+      const padY = 10 * unit;
+      let content = padX;
+      items.forEach((item) => {
+        content += sw + 4 * unit + ctx.measureText(item.label).width + gap;
+      });
+      content += ctx.measureText("© OpenStreetMap").width + padX;
+      const boxH = sw + padY * 2;
+      const boxW = Math.min(width - 24 * unit, content);
+      const x = 16 * unit;
+      const y = height - 28 * unit - boxH;
+      roundBox(ctx, x, y, boxW, boxH, 12 * unit);
+      let cursor = x + padX;
+      const mid = y + boxH / 2;
+      items.forEach((item) => {
+        swatch(ctx, item.kind, cursor, mid - sw / 2, sw);
+        cursor += sw + 4 * unit;
+        ctx.fillStyle = "#4D5759";
+        ctx.fillText(item.label, cursor, mid);
+        cursor += ctx.measureText(item.label).width + gap;
+      });
+      ctx.fillStyle = "#4D5759";
+      ctx.fillText("© OpenStreetMap", cursor, mid);
+      const rows = (spec.population_legend) || [];
+      if (rows.length) {
+        const style = spec.population_style || {};
+        const title = style.title || "Население";
+        const lineH = 18 * unit;
+        const popW = Math.min(220 * unit, width * 0.42);
+        const popH = padY * 2 + lineH * (rows.length + 1);
+        const px = width - 16 * unit - popW;
+        const py = height - 28 * unit - popH;
+        roundBox(ctx, px, py, popW, popH, 12 * unit);
+        ctx.fillStyle = "#4D5759";
+        ctx.fillText(title, px + padX, py + padY + lineH / 2);
+        rows.forEach((row, index) => {
+          const ly = py + padY + lineH * (index + 1) + lineH / 2;
+          const sx = px + padX;
+          const sy = ly - sw / 2;
+          if (row.pattern === "hatch") {
+            ctx.fillStyle = "#F6F7F4";
+            ctx.fillRect(sx, sy, sw, sw);
+            ctx.strokeStyle = style.hatch || "#4D5759";
+            ctx.strokeRect(sx, sy, sw, sw);
+            ctx.beginPath();
+            ctx.moveTo(sx, sy + sw);
+            ctx.lineTo(sx + sw, sy);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = row.color || "#ffffff";
+            ctx.fillRect(sx, sy, sw, sw);
+            ctx.strokeStyle = "#4D5759";
+            ctx.strokeRect(sx, sy, sw, sw);
+          }
+          ctx.fillStyle = "#4D5759";
+          const label = row.label || "";
+          ctx.fillText(label, sx + sw + 6 * unit, ly, popW - padX * 2 - sw - 8 * unit);
+        });
+      }
+      ctx.restore();
+    }
+
+    function scheduleShot(spec) {
+      const token = (spec && spec.snapshot_token) || "";
+      if (!token || !state.map || state.shot === token || state.shotPending === token) return;
+      state.shotPending = token;
+      let fired = false;
+      const fire = () => {
+        if (fired || state.shot === token) return;
+        if (!state.map || !state.ready) return;
+        if (((state.spec && state.spec.snapshot_token) || "") !== token) return;
+        fired = true;
+        let image = "";
+        let error = "";
+        try {
+          image = composeSnapshot();
+        } catch (err) {
+          error = String((err && (err.message || err)) || "снимок не снят");
+        }
+        state.shot = token;
+        state.shotPending = "";
+        send("streamlit:setComponentValue", {
+          value: { event: "snapshot", token: token, image: image, error: error, nonce: Date.now() },
+          dataType: "json"
+        });
+      };
+      const arm = () => {
+        if (!state.map || state.shot === token) return;
+        state.map.triggerRepaint();
+        state.map.once("idle", () => setTimeout(fire, 180));
+        setTimeout(fire, 8000);
+      };
+      if (state.ready) arm();
+      else state.map.once("idle", arm);
     }
 
     function render(spec) {

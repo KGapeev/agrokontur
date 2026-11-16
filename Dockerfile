@@ -16,7 +16,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
-    && python -c "import streamlit, geopandas, shapely, pyogrio, openpyxl, PIL, argon2"
+    && python -c "import streamlit, geopandas, shapely, pyogrio, openpyxl, PIL, argon2, reportlab"
 
 COPY src ./src
 # Файл библиотеки содержит нулевые байты и при копировании с Windows обрезался.
