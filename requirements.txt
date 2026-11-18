@@ -2,7 +2,7 @@
 # src/agrokontur/ui/map_component, потому что maplibre.streamlit.st_maplibre
 # возвращает None и не выполняет СП-4. Пакет maplibre оставлен как первая попытка ТТ-01.
 maplibre==0.3.6
-streamlit==1.66.1
+streamlit==1.67.0
 shapely==2.2.0
 pandas==3.1.1
 openpyxl==3.1.5
