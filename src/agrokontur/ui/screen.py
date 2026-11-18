@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import html
 import sqlite3
+import uuid
 from functools import lru_cache
 from pathlib import Path
 
@@ -38,6 +39,15 @@ from agrokontur.domain.populations import populations, subject_heading
 from agrokontur.domain.status import marker_label
 from agrokontur.domain.territory import coordinate_ok
 from agrokontur.export.book import build_workbook, moscow_stamp, quote_formula
+from agrokontur.export.pdf import build_pdf, decode_map_image, pdf_file_name
+from agrokontur.export.report import (
+    SliceScope,
+    assemble_report,
+    offered_pdf_is_stale,
+    parse_camera,
+    pdf_control,
+    report_signature,
+)
 from agrokontur.geo.contours import UNAPPROVED, catalog
 from agrokontur.domain.schools import card_lines
 from agrokontur.geo.municipal import map_areas, match_population
@@ -584,13 +594,17 @@ def _map_page(conn: sqlite3.Connection, user, meta) -> None:
     if cut.active:
         focus_population(view, {org.row_id for org in cut.orgs}, financials)
     _attach_areas(view, book, selection, population_rows, cut)
+    scope = _report_scope(selection, lo, hi, cut, population_rows, schools_present=bool(school_orgs))
     with right:
-        _draw_map(view)
+        _draw_map(view, _snapshot_token())
+    sig = report_signature(view, scope, int(meta["id"]))
+    if offered_pdf_is_stale(str(st.session_state.get("pdf_sig") or ""), sig):
+        _clear_pdf_request()
     _org_dialog_if_selected(view, working, financials, index, school_cards)
     _metrics(view, financials, int(meta["id"]))
     _signals(view)
     _tables(view, financials, index, conn, user, meta, stamp, school_cards)
-    _exports(conn, user, meta, view, financials)
+    _exports(conn, user, meta, view, financials, scope, sig, book, selection, geoms, population_rows)
 
 
 def _book():
@@ -1022,7 +1036,7 @@ def _forecast_caption(path) -> str:
     return f"{path.method}. {path.note}"
 
 
-def _draw_map(view) -> None:
+def _draw_map(view, snapshot_token: str = "") -> None:
     mode = basemap_mode()
     if mode == "pmtiles":
         st.caption("Подложка: файл russia.pmtiles.")
@@ -1048,8 +1062,16 @@ def _draw_map(view) -> None:
         "icons": _icons(),
         "selected": st.session_state.get("selected") or "",
         "height": 640,
+        "snapshot_token": snapshot_token,
     }
     event = agrokontur_map(spec, height=640, key="agromap")
+    if isinstance(event, dict) and event.get("event") == "camera":
+        remembered = parse_camera(event)
+        if remembered is not None and remembered != st.session_state.get("map_camera"):
+            st.session_state.map_camera = remembered
+    if _take_snapshot(event if isinstance(event, dict) else None):
+        # Второй прогон убирает жетон из карты, иначе сдвиг не доходит: spec всё ещё ждёт снимок.
+        st.rerun()
     if apply_marker(st.session_state, event if isinstance(event, dict) else None):
         st.rerun()
 
@@ -1349,8 +1371,162 @@ def _territory_table(view) -> None:
     st.dataframe(pd.DataFrame(records), hide_index=True, width="stretch")
 
 
-def _exports(conn, user, meta, view, financials) -> None:
-    brief, file_col = st.columns(2)
+def _report_scope(
+    selection,
+    lo: int,
+    hi: int | None,
+    cut: PopulationCut,
+    population_rows,
+    *,
+    schools_present: bool,
+) -> SliceScope:
+    district = st.session_state.get("dist") or ""
+    if district == "Россия":
+        district = ""
+    subject = st.session_state.get("subject") or ""
+    if subject in {"", "весь округ"}:
+        subject = ""
+    municipal = st.session_state.get("municipal") or ""
+    if municipal in {"", "весь субъект"}:
+        municipal = ""
+    settlement = st.session_state.get("settlement") or ""
+    if settlement in {"", "весь субъект"}:
+        settlement = ""
+    active = bool(population_rows) and bool(cut.active)
+    return SliceScope(
+        district_name=district,
+        subject_name=subject,
+        municipal_name=municipal or (selection.municipal_name or ""),
+        settlement_name=settlement or (selection.settlement_name or ""),
+        population_available=bool(population_rows),
+        population_toggle=bool(st.session_state.get("population")),
+        population_active=active,
+        population_lo=lo,
+        population_hi=hi,
+        population_bands=tuple(bands_covering(lo, hi)) if active else (),
+        population_caption=cut.caption if active else "",
+        schools_present=schools_present,
+    )
+
+
+def _snapshot_token() -> str:
+    token = st.session_state.get("pdf_token") or ""
+    if not token or st.session_state.get("pdf_image_token") == token:
+        return ""
+    return token
+
+
+def _take_snapshot(event: dict | None) -> bool:
+    """True — снимок только что принят, карте надо убрать жетон."""
+
+    if not event or event.get("event") != "snapshot":
+        return False
+    token = str(event.get("token") or "")
+    if not token or token != st.session_state.get("pdf_token"):
+        return False
+    if st.session_state.get("pdf_image_token") == token:
+        return False
+    image = event.get("image") or ""
+    st.session_state.pdf_image = image if isinstance(image, str) else ""
+    st.session_state.pdf_image_token = token
+    st.session_state.pdf_map_error = str(event.get("error") or "")
+    taken = parse_camera(event)
+    if taken is not None:
+        st.session_state.map_camera = taken
+        st.session_state.pdf_camera = taken
+    return True
+
+
+def _clear_pdf_request() -> None:
+    for key in (
+        "pdf_token",
+        "pdf_sig",
+        "pdf_image",
+        "pdf_image_token",
+        "pdf_map_error",
+        "pdf_bytes",
+        "pdf_bytes_sig",
+        "pdf_name",
+        "pdf_camera",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _pdf_mode(sig: str) -> str:
+    return pdf_control(
+        str(st.session_state.get("pdf_token") or ""),
+        str(st.session_state.get("pdf_image_token") or ""),
+        str(st.session_state.get("pdf_sig") or ""),
+        sig,
+        st.session_state.get("pdf_camera"),
+        st.session_state.get("map_camera"),
+    )
+
+
+def _pdf_payload(user, view, financials, scope: SliceScope, meta, sig: str, book, selection, geoms, population_rows) -> tuple[bytes, str]:
+    if st.session_state.get("pdf_bytes_sig") == sig and st.session_state.get("pdf_bytes"):
+        return st.session_state.pdf_bytes, st.session_state.pdf_name
+    if scope.facts is None:
+        scope.facts = territory_facts(book, selection, geoms, population_rows)
+    image = decode_map_image(st.session_state.get("pdf_image") or "")
+    document = assemble_report(
+        view,
+        financials,
+        login=user.login,
+        version_id=int(meta["id"]),
+        scope=scope,
+        map_image=image,
+        map_error="" if image else str(st.session_state.get("pdf_map_error") or ""),
+        disclaimer=UNAPPROVED,
+    )
+    payload = build_pdf(document)
+    name = pdf_file_name(view.territory_name)
+    st.session_state.pdf_bytes = payload
+    st.session_state.pdf_bytes_sig = sig
+    st.session_state.pdf_name = name
+    return payload, name
+
+
+def _pdf_button(conn, user, meta, view, financials, scope: SliceScope, sig: str, book, selection, geoms, population_rows) -> None:
+    """Кнопка не собирает PDF на каждом прогоне. Сначала снимок карты, потом файл."""
+
+    # Один слот: смена фильтра заменяет прошлую кнопку, а не оставляет старый файл.
+    slot = st.empty()
+    mode = _pdf_mode(sig)
+    if mode == "ready":
+        payload, name = _pdf_payload(user, view, financials, scope, meta, sig, book, selection, geoms, population_rows)
+        with slot.container():
+            st.caption("PDF готов. Нажмите, чтобы сохранить файл.")
+            clicked = st.download_button(
+                "Скачать PDF",
+                data=payload,
+                file_name=name,
+                mime="application/pdf",
+                type="primary",
+                key="export-pdf",
+            )
+        if clicked:
+            write_event(conn, user.login, "export_pdf", int(meta["id"]), result="pdf")
+            conn.commit()
+        return
+    if mode == "waiting":
+        slot.caption("Снимаем карту…")
+        return
+    if slot.button("Скачать PDF", type="primary", key="pdf-ask"):
+        st.session_state.pdf_token = uuid.uuid4().hex
+        st.session_state.pdf_sig = sig
+        st.session_state.pdf_image = ""
+        st.session_state.pdf_image_token = ""
+        st.session_state.pdf_map_error = ""
+        st.session_state.pdf_bytes = b""
+        st.session_state.pdf_bytes_sig = ""
+        st.session_state.pdf_name = ""
+        st.session_state.pdf_camera = None
+        st.rerun()
+
+
+def _exports(conn, user, meta, view, financials, scope: SliceScope, sig: str, book, selection, geoms, population_rows) -> None:
+    brief, file_col, pdf_col = st.columns(3)
     with brief:
         if st.button("Справка", type="primary", key="brief"):
             st.session_state.show_brief = not st.session_state.get("show_brief")
@@ -1379,6 +1555,8 @@ def _exports(conn, user, meta, view, financials) -> None:
     if clicked:
         write_event(conn, user.login, "export", int(meta["id"]), result="выгрузка")
         conn.commit()
+    with pdf_col:
+        _pdf_button(conn, user, meta, view, financials, scope, sig, book, selection, geoms, population_rows)
     if st.session_state.get("show_brief"):
         with st.container(border=True):
             st.markdown(f"**Справка. {html.escape(view.territory_name)}**")
